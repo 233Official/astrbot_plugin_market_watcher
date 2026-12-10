@@ -84,14 +84,14 @@ else:
     from market_watcher.subscriptions import subscription_status, update_subscription
 
 
-PLUGIN_VERSION = "1.2.0"
+PLUGIN_VERSION = "1.2.1"
 
 
 @register(
     "astrbot_plugin_market_watcher",
     "233Official",
     "聚合 AstrBot 插件市场与 GitHub 发布信号的监控插件",
-    PLUGIN_VERSION,  # release contract marker: , "1.2.0")
+    PLUGIN_VERSION,  # release contract marker: , "1.2.1")
 )
 class MarketWatcherPlugin(Star):
     """M3 market checks with manual commands and fixed-delay scheduling."""

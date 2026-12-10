@@ -2,7 +2,7 @@
 
 为 AstrBot 聚合插件市场与 GitHub 发布信号，识别新插件和重要变化，并把中文摘要可靠推送到指定会话。
 
-[![Version](https://img.shields.io/badge/version-1.2.0-blue)](./CHANGELOG.md) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.24.0%2C%3C5-6f42c1)](https://github.com/AstrBotDevs/AstrBot)  [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776ab)](https://www.python.org/)  [![License](https://img.shields.io/badge/license-AGPL--3.0-green)](./LICENSE)
+[![Version](https://img.shields.io/badge/version-1.2.1-blue)](./CHANGELOG.md) [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.24.0%2C%3C5-6f42c1)](https://github.com/AstrBotDevs/AstrBot)  [![Python](https://img.shields.io/badge/Python-%3E%3D3.10-3776ab)](https://www.python.org/)  [![License](https://img.shields.io/badge/license-AGPL--3.0-green)](./LICENSE)
 
 当前以 AstrBot Cloud 为唯一市场事实来源，无旧目录回退；可选 GitHub 独立发现、Star 数和 AI 导语。GitHub 元数据仅补充已有仓库，不扩大市场清单。遇到问题请提交 [GitHub Issue](https://github.com/233Official/astrbot_plugin_market_watcher/issues)。
 
