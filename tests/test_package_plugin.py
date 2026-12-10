@@ -48,12 +48,17 @@ class PackageFileSelectionTests(unittest.TestCase):
         self.assertIn("market_watcher/card_renderer.py", files)
         self.assertIn("market_watcher/__init__.py", files)
 
-    def test_docs_included(self) -> None:
-        files = iter_package_files()
-        doc_md = [f for f in files if f.startswith("docs/") and f.endswith(".md")]
-        self.assertGreaterEqual(len(doc_md), 5)
-        self.assertIn("docs/DESIGN.md", files)
-        self.assertIn("docs/PRD.md", files)
+    def test_only_current_references_in_docs(self) -> None:
+        docs = {f for f in iter_package_files() if f.startswith("docs/")}
+        self.assertEqual(
+            docs,
+            {
+                "docs/COMMANDS.md",
+                "docs/CONFIGURATION.md",
+                "docs/DESIGN.md",
+                "docs/PLUGIN_DEVELOPMENT_PLAYBOOK.md",
+            },
+        )
 
     def test_excludes_dev_dirs(self) -> None:
         files = iter_package_files()

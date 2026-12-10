@@ -79,7 +79,7 @@
 - outbox 跨重启测试必须以 `prepare` 开始，并最终执行 `deliver` 或 `cleanup`，避免长期保留诊断 pending。
 - `test-outbox-deliver` 会进入生产投递链路，执行前应确认没有不希望同时处理的到期真实 pending。
 
-完整线上验收顺序见[线上验收记录](./ONLINE_ACCEPTANCE.md)，开发与故障定位边界见[插件开发与发布 Playbook](./PLUGIN_DEVELOPMENT_PLAYBOOK.md)。
+本地回归与受控平台验收流程见[插件开发与发布 Playbook](./PLUGIN_DEVELOPMENT_PLAYBOOK.md)。
 
 ---
 

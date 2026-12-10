@@ -18,6 +18,7 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10 CI path
 from release_common import (
     MAX_FILE_BYTES,
     MAX_ZIP_BYTES,
+    PACKAGE_DOC_FILES,
     REQUIRED_FILES,
     ROOT,
     release_identity,
@@ -93,18 +94,13 @@ def main() -> int:
     }:
         errors.append("ai_timeout_seconds 必须为默认 60、范围 10 至 120、步长 5")
 
-    for markdown in (
-        ROOT / "CONTRIBUTING.md",
-        ROOT / "README.md",
-        ROOT / "docs/COMMANDS.md",
-        ROOT / "docs/CONFIGURATION.md",
-        ROOT / "docs/DESIGN.md",
-        ROOT / "docs/FSD.md",
-        ROOT / "docs/ONLINE_ACCEPTANCE.md",
-        ROOT / "docs/PLUGIN_DEVELOPMENT_PLAYBOOK.md",
-        ROOT / "docs/PRD.md",
-    ):
-        errors.extend(_broken_links(markdown))
+    markdown_paths = PACKAGE_DOC_FILES | {
+        "CHANGELOG.md",
+        "CONTRIBUTING.md",
+        "README.md",
+    }
+    for markdown in sorted(markdown_paths):
+        errors.extend(_broken_links(ROOT / markdown))
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     readme_targets = {
@@ -116,7 +112,6 @@ def main() -> int:
         "docs/COMMANDS.md",
         "docs/CONFIGURATION.md",
         "docs/DESIGN.md",
-        "docs/ONLINE_ACCEPTANCE.md",
     ):
         if required_link not in readme_targets:
             errors.append(f"README 缺少文档入口：{required_link}")

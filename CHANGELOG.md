@@ -4,6 +4,14 @@
 
 ---
 
+## Unreleased
+
+### Changed
+
+- 发布包的 `docs/` 只保留命令、配置、设计和开发指南；平台支持范围见 [README](README.md)。
+
+---
+
 ## 1.2.0 - 2026-12-10
 
 ### Added
@@ -19,7 +27,7 @@
 ### 升级说明
 
 - 升级前停用插件并备份 `state.json` 和 `state.json.bak`。升级后用管理员命令 `migration` 查看隔离批次，确认后以 `migration_release` 或 `migration_discard` 处置。仅设 `enabled=false` 不会暂停已有队列的投递。
-- [验收记录](docs/ONLINE_ACCEPTANCE.md)区分了固定 Cloud 快照的零事件检查，以及 QQ 官方群的真实投递、分页续传与重试验证。
+- 固定 Cloud 快照回放未产生误报；QQ 官方群已验证主动图片、分页续传和重试。该次实测不含宿主完整重启。
 
 ---
 

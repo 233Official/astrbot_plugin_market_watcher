@@ -1,10 +1,10 @@
 # Market Watcher 设计
 
-本文描述 `astrbot_plugin_market_watcher` 当前实现结构与长期不变量。PRD 和 FSD 保存需求及验收契约。
+本文描述 `astrbot_plugin_market_watcher` 当前实现结构与长期不变量。
 
 ---
 
-## 1.0 范围与非目标
+## 范围与非目标
 
 当前提供 Cloud 市场与可选独立 GitHub 发现、规范化合并、新增与实质更新检测、可靠推送、群订阅、GitHub 元数据增强、可选 AI 导语、自动调度和管理员诊断。
 
@@ -12,7 +12,7 @@
 - 事实模板始终权威；Star 和 AI 只作增强，不改变事件判定。
 - 不执行插件仓库代码，不下载 Release 资产，不评价安全性、质量或官方认证状态。
 - 不承诺 QQ 官方频道 cron 主动推送、C2C 主动消息或 Webhook。
-- 不把 1.0 变成通用工作流、审核、安装或自动升级系统。
+- 不提供通用工作流、审核、安装或自动升级。
 
 ---
 
@@ -149,7 +149,7 @@ Prompt 只包含受限的公开规范化字段，限制事件数、字符数和 
 
 `aiocqhttp` 与 QQ 官方 WebSocket `qq_official` 是 metadata 声明的平台。业务层只传递 AstrBot 提供的 UMO 给 `Context.send_message`，不解析群号、不重写 UMO、不实现平台专用重发。
 
-1.0 已真实验证 QQ 官方 WebSocket 群聊。QQ 官方频道主动推送依赖额外消息上下文，Webhook 尚未验收，二者均不作承诺；C2C 主动消息也留待后续独立验收。
+QQ 官方 WebSocket 群主动推送要求群内允许机器人主动发言。频道主动推送依赖额外消息上下文，不作承诺；本插件未验收 C2C 主动消息或 Webhook。
 
 ---
 
@@ -217,4 +217,4 @@ Notifier 始终只接收 `self.html_render`（callable 时）或 `None`，不使
 
 `verify_release.py` 检查三个版本源、必需文件、README 文档入口、安全默认值、链接、凭据模式、包上下文导入和离线测试。
 
-1.0 之后的功能、缺陷和技术债通过 GitHub Issues 跟踪。任何影响本文件所述架构、不变量、平台边界、安全或隐私模型的变更，必须与代码和测试同步更新本文；新的真实验收范围同步更新 `ONLINE_ACCEPTANCE.md`。
+功能、缺陷和技术债通过 GitHub Issues 跟踪。架构、不变量、平台边界或安全与隐私契约变化时，同步更新本文与回归测试。

@@ -1,6 +1,6 @@
 # AstrBot 插件开发与发布 Playbook
 
-本文记录 `astrbot_plugin_market_watcher` 已验证的包结构、测试边界和发布检查。真实线上验收的版本与覆盖范围见 [ONLINE_ACCEPTANCE](ONLINE_ACCEPTANCE.md)。
+本文说明插件的打包契约、可重复的验证步骤与故障定位方法。
 
 ---
 
@@ -37,24 +37,12 @@
 
 ## QQ 官方 WebSocket 验收
 
-- AstrBot WebUI 中配置的 `qq_official` adapter `id` 是 UMO 第一段，不是固定字符串。实例 ID 为 `qqws` 时，群聊 UMO 可形如 `qqws:GROUP_MESSAGE:<group_openid>`。
-- 在以下步骤中，`<当前唤醒方式>` 表示 AstrBot 当前配置与会话规则产生的唤醒形式：默认 `/` 前缀、自定义前缀，或无前缀列表时先 @/回复机器人。
-- 先执行 `<当前唤醒方式>marketwatch test-push` 直接验证当前群主动消息链路。本次实例使用 `!` 前缀时示例为 `!marketwatch test-push`，但 `!` 不是固定协议。
-- `marketwatch test-push` 仅限管理员群聊，直接复用 `AstrBotNotifier` 向当前 UMO 发送诊断消息；不执行来源检查，也不修改订阅、插件状态或 outbox。
-- AI 验收第一阶段保持 `llm_provider_id` 为空，执行 `<当前唤醒方式>marketwatch test-ai` 验证当前会话默认 Provider；本次实例示例为 `!marketwatch test-ai`，其中 `!` 不是固定协议。
-- 真实线上验收中 10 秒和 30 秒均返回 `ai_timeout`，60 秒真实 Provider 调用成功，因此先使用默认 60 秒执行 test-ai；插件仍不自动重试。
-- 第二阶段在 WebUI 选择显式 Provider，重载插件后再次执行 test-ai，确认显式 Provider 优先。`enable_ai_summary=false` 不阻止该管理员诊断命令。
-- test-ai 使用固定虚构事实并复用生产 `AiIntroService`、`AstrBotAiClient`、超时和输出校验；不执行来源检查，不读写插件状态、订阅或 outbox。成功应显示“真实 Provider 调用成功”和安全导语，失败应显示脱敏错误类别及纯事实回退。
-- 若能安全配置不可用 Provider，可补充真实降级验证；否则保留离线 Provider 缺失、超时、异常和不合规输出测试证据，不为制造失败而暴露凭据或干扰生产 Provider。
-- GitHub 诊断分三阶段：先清空 `github_token`，重载并执行 `<当前唤醒方式>marketwatch test-github` 验证匿名请求；再仅在 WebUI 配置有效最小权限 Fine-grained Token，重载后验证 `ok`；最后可临时使用明显无效的占位 Token 验证 401 `github_auth_failed`，完成后立即清空无效值。
-- 本次 `!` 前缀实例可执行 `!marketwatch test-github`，但 `!` 不是固定协议。真实 Token 只进入 WebUI 配置，不进入聊天、文档、fixture 或仓库。
-- test-github 使用独立 client 请求 `/rate_limit`，不触碰生产 GitHubGateway 预算、rate-limit state 或 outbox。该端点成功不代表所有 GitHub 端点权限；不要真实耗尽配额，限流响应使用离线模拟。
-- 推荐直接在 QQ 官方 WebSocket 测试群执行 `<当前唤醒方式>marketwatch subscribe`，让插件原样保存 `event.unified_msg_origin`；不建议手工猜测或规范化 `group_openid`。
-- 执行 `<当前唤醒方式>marketwatch subscriptions` 确认当前群订阅状态，再在可产生测试变化的受控条件下执行 `<当前唤醒方式>marketwatch check`，验证 outbox 最终把同一 UMO 原样交给 `context.send_message`。
-- 重启或重载 AstrBot 后按当前唤醒方式重复 subscriptions 与 check，确认 `StarTools.get_data_dir()` 下的订阅状态恢复且主动推送仍可用。
-- 当前优先验收群聊。C2C UMO 可形如 `qqws:FRIEND_MESSAGE:<user_openid>`，但留待后续单独验证；频道主动发送依赖消息上下文，不承诺 cron 推送；Webhook 未验收。
-- 业务层保持平台无关，不增加 QQ 专用发送分支、UMO 字符串重写或重复发送实现。
-- 命令 handler 只注册不含唤醒词的 `marketwatch` canonical 名称；不要在插件内重复解析消息或剥离唤醒词，避免与 AstrBot `WakingCheckStage` 冲突。
+- 测试前确认群内允许机器人主动发言，并仅向获准的测试会话发送。`qq_official` 的适配器实例 ID 是 UMO 第一段；订阅时使用事件提供的 `unified_msg_origin`，不手工猜测或重写群标识。
+- 管理员在群内按宿主的唤醒方式执行 `marketwatch test-push`。它直接使用 `AstrBotNotifier`，不检查来源，也不修改订阅或 outbox。记录实际投递模式，并核对接收端收到的消息。
+- 执行 `marketwatch subscribe` 和 `marketwatch subscriptions` 检查订阅；再用受控的市场差异触发 `marketwatch check`，核对实际接收、页码及后续续传。不得把受控差异当成上游真实发布。
+- 排查 AI 导语时用 `marketwatch test-ai`，分别核对当前会话默认 Provider 和显式 Provider。该命令使用固定虚构事实，不检查来源或写入状态；不可用时应返回安全错误或纯事实回退。
+- `marketwatch test-github` 只检查 `/rate_limit`，不代表 Search 等端点权限，不修改生产预算或 outbox。不要为模拟限流耗尽真实配额；使用离线响应验证降级。
+- `marketwatch` 命令只注册 canonical 名称。`/`、`!` 和先 @ 机器人的唤醒方式由 AstrBot 配置决定，不应写入业务解析。
 
 ### Pending outbox 跨重启实测
 
@@ -133,6 +121,5 @@ python scripts/package_plugin.py
 
 - `verify_release.py` 已运行默认单元测试，无需在同一 CI job 中再次执行相同 unittest 命令。
 - 生成后应核对 ZIP 绝对路径、字节大小、SHA-256 sidecar，并独立确认 `market_watcher/` 成员及模拟包导入通过。
-- `1.0.0` 已于 2026-07-21 在 AstrBot v4.26.6 与 QQ 官方 WebSocket 完成发布前线上验收；离线检查仍不能替代未来宿主版本和平台回归。
-- 发布后功能、缺陷和技术债统一通过 GitHub Issues 跟踪；涉及架构、不变量、平台边界或安全模型的变化必须同步更新 [DESIGN](DESIGN.md)，验收范围变化同步更新 [ONLINE_ACCEPTANCE](ONLINE_ACCEPTANCE.md)。
-- `aiocqhttp` 保持支持声明和离线契约覆盖；本次真实平台验收聚焦 `qq_official` 群聊。C2C、QQ 官方频道 cron 与 Webhook 不因 `1.0.0` 发布而视为已验收。
+- 离线检查不能替代真实 AstrBot 生命周期和目标平台投递。区分插件重载与完整宿主重启，也区分发送 API 成功与接收端收到消息。
+- 架构与安全边界变化同步更新 [DESIGN](DESIGN.md)，用户可用范围变化同步更新 README。轮次计数、数据快照和原始取证留在私有记录，不纳入版本包。

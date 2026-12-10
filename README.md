@@ -62,13 +62,14 @@ https://github.com/233Official/astrbot_plugin_market_watcher
 
 | 平台或场景 | 状态 | 范围 |
 | --- | --- | --- |
-| AstrBot v4.26.6 + `qq_official` WebSocket 群聊 | 已验证 | 命令、订阅持久化、主动推送、重启后 outbox 投递 |
-| `aiocqhttp` | 待验证 | metadata 已声明且有离线契约覆盖，本次未做真实平台回归 |
+| `qq_official` WebSocket 群聊，AstrBot v4.26.6 | 插件 v1.0.0 实测 | 命令、订阅持久化、主动推送、宿主完整重启后的 outbox 投递 |
+| `qq_official` WebSocket 群聊，AstrBot v4.29.4 | Cloud 迁移实测（#4） | 新增、更新、主动图片、分页续传、重试和插件重载后的 pending 保留；不含宿主完整重启 |
+| `aiocqhttp` | 已声明，未实测 | 有离线适配契约覆盖 |
 | `qq_official` C2C 主动消息 | 待验证 | 不从群聊结果外推 |
 | QQ 官方频道 cron 主动推送 | 不支持 | 当前版本不作承诺 |
 | `qq_official_webhook` | 不支持 | 未验收，且未列入支持平台 |
 
-线上证据和边界见[线上验收记录](./docs/ONLINE_ACCEPTANCE.md)。其他 AstrBot 版本、adapter、账号类型或部署方式均不因单次成功而自动视为已验证。
+QQ 官方群主动推送需要群内允许机器人主动发言。以上结果仅适用于对应版本和已验证场景。
 
 ---
 
@@ -136,7 +137,6 @@ https://github.com/233Official/astrbot_plugin_market_watcher
 - [完整命令参考](./docs/COMMANDS.md)
 - [完整配置参考](./docs/CONFIGURATION.md)
 - [设计与安全边界](./docs/DESIGN.md)
-- [脱敏线上验收记录](./docs/ONLINE_ACCEPTANCE.md)
 - [插件开发与发布 Playbook](./docs/PLUGIN_DEVELOPMENT_PLAYBOOK.md)
 - [贡献指南](./CONTRIBUTING.md)
 - [版本变更](./CHANGELOG.md)

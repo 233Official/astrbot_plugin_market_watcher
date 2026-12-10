@@ -47,8 +47,9 @@ python scripts/package_release.py                              # 兼容入口（
 ## 文档与设计入口
 
 - 架构、不变量、安全与平台边界：[设计文档](./docs/DESIGN.md)。
-- 真实平台回归范围与证据：[线上验收记录](./docs/ONLINE_ACCEPTANCE.md)。
 - 包结构、离线验收和故障定位：[插件开发与发布 Playbook](./docs/PLUGIN_DEVELOPMENT_PLAYBOOK.md)。
 - 用户命令与配置：[命令参考](./docs/COMMANDS.md)、[配置参考](./docs/CONFIGURATION.md)。
 
 涉及用户可见行为时同步更新 README 或专题文档；涉及版本新增、修复、弃用或升级影响时更新 `CHANGELOG.md`。不要把完整内部 runbook 复制到 README。
+
+`docs/` 只保留现行用法、设计契约和可重复的开发流程。平台支持范围维护在 README；单次验收的日志、快照和运行记录不进入公开仓库或发布包。

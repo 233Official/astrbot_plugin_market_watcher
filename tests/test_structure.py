@@ -65,12 +65,9 @@ class StructureTests(unittest.TestCase):
             "requirements.txt",
             "README.md",
             ".github/workflows/ci.yml",
-            "docs/PRD.md",
             "docs/COMMANDS.md",
             "docs/CONFIGURATION.md",
-            "docs/FSD.md",
             "docs/DESIGN.md",
-            "docs/ONLINE_ACCEPTANCE.md",
             "docs/PLUGIN_DEVELOPMENT_PLAYBOOK.md",
             "LICENSE",
             ".gitignore",
@@ -97,6 +94,8 @@ class StructureTests(unittest.TestCase):
             "CONTRIBUTING.md",
             "docs/COMMANDS.md",
             "docs/CONFIGURATION.md",
+            "docs/DESIGN.md",
+            "docs/PLUGIN_DEVELOPMENT_PLAYBOOK.md",
         }
         self.assertTrue(public_docs.issubset(packaged))
 
@@ -295,11 +294,7 @@ class ReleaseNotesExtractionTests(unittest.TestCase):
         changelog = f"## 9.9.9 - 2099-01-01\n\n{body}\n\n---\n\n## 1.0.0\n\n旧说明"
         self.assertEqual(self._extract("v9.9.9", changelog), body)
 
-    def test_readme_and_playbook_cover_runtime_contract(self) -> None:
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("docs/DESIGN.md", readme)
-        self.assertIn("docs/ONLINE_ACCEPTANCE.md", readme)
-
+    def test_playbook_covers_runtime_contract(self) -> None:
         playbook = (ROOT / "docs/PLUGIN_DEVELOPMENT_PLAYBOOK.md").read_text(
             encoding="utf-8"
         )
@@ -350,12 +345,6 @@ class ReleaseNotesExtractionTests(unittest.TestCase):
         self.assertIn("命令注册名不含唤醒词", readme)
         self.assertIn("!marketwatch status", readme)
         self.assertIn("@机器人", readme)
-
-        playbook = (ROOT / "docs/PLUGIN_DEVELOPMENT_PLAYBOOK.md").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("<当前唤醒方式>marketwatch subscribe", playbook)
-        self.assertIn("不要在插件内重复解析", playbook)
 
         schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
         hint = schema["push_targets"]["hint"]
