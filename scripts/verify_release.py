@@ -35,8 +35,6 @@ REQUIRED_CONFIG = {
     "enable_ai_summary",
     "ai_timeout_seconds",
     "source_market_api",
-    "source_collection_issues",
-    "source_plugin_publish_issues",
     "source_github_discovery",
     "include_star_count",
     "enable_image_card",

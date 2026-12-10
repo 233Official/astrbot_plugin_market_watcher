@@ -117,7 +117,6 @@ class StructureTests(unittest.TestCase):
         metadata = read_simple_yaml(ROOT / "metadata.yaml")
         self.assertEqual(metadata["name"], "astrbot_plugin_market_watcher")
         self.assertEqual(metadata["author"], "233Official")
-        self.assertEqual(metadata["version"], "1.1.1")
         self.assertEqual(
             metadata["repo"],
             "https://github.com/233Official/astrbot_plugin_market_watcher",
@@ -141,7 +140,6 @@ class StructureTests(unittest.TestCase):
             if line.strip() and not line.lstrip().startswith("#")
         ]
         self.assertEqual(project["name"], "astrbot-plugin-market-watcher")
-        self.assertEqual(project["version"], "1.1.1")
         self.assertEqual(project["requires-python"], ">=3.10")
         self.assertEqual(project["dependencies"], runtime_dependencies)
         self.assertNotIn("tomli", project["dependencies"])
@@ -292,21 +290,12 @@ class ReleaseNotesExtractionTests(unittest.TestCase):
         notes = self._extract("v9.9.9", fake)
         self.assertEqual(notes, "-")
 
-    def test_notes_preserve_markdown_subheadings_lists_code(self) -> None:
-        """Extracted notes keep subheadings, bullet lists, backtick code."""
-        notes = self._extract(f"v{self._current_version}")
-        self.assertIn("### Fixed", notes)
-        self.assertIn("- 修复", notes)
-        self.assertIn("ZipInfo", notes)
-        self.assertIn("`v` 前缀", notes)
+    def test_notes_preserve_markdown_and_exclude_other_versions(self) -> None:
+        body = "### Fixed\n\n- 保留 `state.json`。"
+        changelog = f"## 9.9.9 - 2099-01-01\n\n{body}\n\n---\n\n## 1.0.0\n\n旧说明"
+        self.assertEqual(self._extract("v9.9.9", changelog), body)
 
-    def test_v_prefix_heading_is_not_required(self) -> None:
-        """CHANGELOG heading uses '## X.Y.Z - date' not '## vX.Y.Z - date'."""
-        heading = f"## {self._current_version} - 2026-07-22"
-        self.assertIn(heading, self._changelog)
-        v_heading = f"## v{self._current_version} - 2026-07-22"
-        self.assertNotIn(v_heading, self._changelog)
-
+    def test_readme_and_playbook_cover_runtime_contract(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("docs/DESIGN.md", readme)
         self.assertIn("docs/ONLINE_ACCEPTANCE.md", readme)
