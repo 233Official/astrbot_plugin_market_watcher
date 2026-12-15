@@ -1,9 +1,9 @@
 {
   "enabled": {
-    "description": "启用市场观察器",
+    "description": "启用定时采集",
     "type": "bool",
     "default": false,
-    "hint": "启用后启动 fixed-delay 自动调度；关闭时管理员仍可手动 check。"
+    "hint": "关闭只停止定时采集；管理员仍可手动 check，已建批次继续投递和重试。"
   },
   "poll_interval_minutes": {
     "description": "轮询间隔（分钟）",
@@ -16,7 +16,7 @@
     "description": "推送目标会话",
     "type": "list",
     "default": [],
-    "hint": "填写 AstrBot unified message origin（UMO）；第一段必须是 WebUI 中配置的适配器实例 ID，不是固定平台名。例如实例 ID 为 aiocqhttp 时群聊可为 aiocqhttp:GroupMessage:123456789，QQ 官方 WebSocket 实例 ID 为 qqws 时群聊可为 qqws:GROUP_MESSAGE:<group_openid>。推荐在目标群按当前唤醒方式执行 marketwatch subscribe 获取准确 UMO（默认 / 前缀时为 /marketwatch subscribe）；留空时不主动推送。"
+    "hint": "填写 AstrBot unified message origin（UMO），第一段为 WebUI 配置的适配器实例 ID，例如 qqws:GROUP_MESSAGE:<group_openid>。也可在群内按当前唤醒方式订阅（默认 /marketwatch subscribe）。清空列表不会取消群订阅；修改列表或退订只影响新批次。"
   },
   "github_token": {
     "description": "GitHub Personal Access Token",

@@ -6,10 +6,11 @@ and the Cloud baseline is established silently on its first successful fetch.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from .models import ModelValidationError, WatcherState
 
@@ -31,6 +32,25 @@ class StateVersionError(StateError):
 
 class StateWriteError(StateError):
     pass
+
+
+class StateSaver(Protocol):
+    def save(self, state: WatcherState) -> None: ...
+
+
+async def checkpoint(saver: StateSaver, state: WatcherState) -> None:
+    """Never release the service lock while its writer still owns the temp file."""
+    writer = asyncio.create_task(asyncio.to_thread(saver.save, state))
+    try:
+        await asyncio.shield(writer)
+    except asyncio.CancelledError:
+        while not writer.done():
+            try:
+                await asyncio.shield(writer)
+            except asyncio.CancelledError:
+                continue
+        writer.result()
+        raise
 
 
 class JsonStateStore:
@@ -73,15 +93,16 @@ class JsonStateStore:
             raise StateVersionError(
                 f"unsupported state schema version: {state.schema_version!r}"
             )
-        self._reject_newer_disk_schema()
+        primary_valid = self._validate_existing(self.path)
+        backup_valid = self._validate_existing(
+            self.backup_path, schema_only=primary_valid
+        )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         serialized = self.dumps(state)
         try:
             self._write_fsynced(self.temp_path, serialized)
             self._read(self.temp_path)
 
-            primary_valid = self._is_valid(self.path)
-            backup_valid = self._is_valid(self.backup_path)
             if primary_valid:
                 self._copy_verified(self.path, self.backup_path)
             elif not backup_valid:
@@ -123,7 +144,7 @@ class JsonStateStore:
             json.dumps(
                 data,
                 ensure_ascii=False,
-                indent=2,
+                separators=(",", ":"),
                 sort_keys=True,
             )
             + "\n"
@@ -150,25 +171,26 @@ class JsonStateStore:
             return False
         return True
 
-    def _reject_newer_disk_schema(self) -> None:
-        for path in (self.path, self.backup_path):
-            if not path.exists():
-                continue
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError, TypeError):
-                continue
+    @staticmethod
+    def _validate_existing(path: Path, *, schema_only: bool = False) -> bool:
+        """Protect future schemas even when replacing an obsolete backup."""
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
             if type(data) is not dict:
-                continue
+                return False
             version = data.get("schema_version")
             if type(version) is int and version > SCHEMA_VERSION:
                 raise StateVersionError(
-                    "disk state schema "
-                    f"{version} is newer than supported {SCHEMA_VERSION}"
+                    f"disk schema {version} is newer than supported {SCHEMA_VERSION}"
                 )
+            if not schema_only:
+                WatcherState.from_dict(data)
+            return True
+        except (OSError, ValueError, TypeError, KeyError):
+            return False
 
     def _copy_verified(self, source: Path, destination: Path) -> None:
-        self._read(source)
+        # Both possible sources have already passed strict validation.
         destination_temp = destination.with_name(f".{destination.name}.tmp")
         try:
             with source.open("rb") as input_file, destination_temp.open("wb") as output:

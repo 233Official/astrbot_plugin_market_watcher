@@ -199,6 +199,14 @@ class StateStoreTests(unittest.TestCase):
         self.assertTrue(loaded.market_baseline_pending)
         self.assertEqual(loaded.image_delivery_windows, {})
 
+    def test_v3_before_failure_accounting_and_invalid_counters(self) -> None:
+        prior = sample_state().to_dict()
+        del prior["compacted_exhausted"]
+        self.assertEqual(WatcherState.from_dict(prior).compacted_exhausted, 0)
+        for invalid in (-1, True, "3"):
+            with self.subTest(invalid=invalid), self.assertRaises(ModelValidationError):
+                WatcherState.from_dict({**prior, "compacted_exhausted": invalid})
+
     def test_snapshot_source_kind_must_match_outer_source(self) -> None:
         value = sample_state().to_dict()
         value["sources"]["market"]["snapshots"][ENDPOINT]["observations"]["demo"][

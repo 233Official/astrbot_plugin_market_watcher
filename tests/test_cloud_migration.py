@@ -5,7 +5,9 @@ import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 
+from market_watcher.astrbot_adapter import FakeNotifier
 from market_watcher.http import HttpResponse
 from market_watcher.models import (
     DeliveryBatch,
@@ -19,6 +21,7 @@ from market_watcher.service import MarketWatcherService
 from market_watcher.sources.github_search import GitHubSearchFetcher
 from market_watcher.sources.market import MARKET_API_URL, MarketFetcher
 from market_watcher.state import JsonStateStore
+from market_watcher.subscriptions import update_subscription
 from tests.test_state import sample_state
 
 NOW = "2026-11-02T00:00:00Z"
@@ -164,6 +167,50 @@ class CloudMigrationTests(unittest.IsolatedAsyncioTestCase):
             image_send_interval_seconds=0,
         )
 
+    async def test_bulk_field_loss_preserves_cloud_snapshot_until_recovery(self):
+        self.http.payload = {
+            "$meta": {"updated_at": NOW},
+            **{
+                f"plugin{i}": {
+                    "repo": f"https://github.com/demo/plugin{i}",
+                    "name": f"plugin{i}",
+                    "version": "1.0",
+                    "desc": "正常描述",
+                    "support_platforms": ["aiocqhttp"],
+                }
+                for i in range(15)
+            },
+        }
+        state = self.store.load()
+        state.subscriptions = [TARGET]
+        self.store.save(state)
+        self.assertEqual((await self.check(self.service())).discovered, 0)
+        baseline = self.store.load()
+        normal = deepcopy(self.http.payload)
+        for slug, row in self.http.payload.items():
+            if slug != "$meta":
+                del row["version"]
+                row["desc"] = None
+        report = await self.check(self.service())
+        self.assertEqual((report.status, report.updated), ("failed", 0))
+        preserved = self.store.load()
+        self.assertEqual(preserved.plugins, baseline.plugins)
+        market = preserved.sources["market"]
+        self.assertEqual(market.error_code, "market_field_loss")
+        self.assertEqual(market.snapshots, baseline.sources["market"].snapshots)
+        self.http.payload = normal
+        self.assertEqual((await self.check(self.service())).updated, 0)
+        self.assertEqual(self.notifier.messages, [])
+
+        normal["plugin0"]["desc"] = ""
+        self.assertEqual((await self.check(self.service())).updated, 1)
+        self.assertIsNone(self.store.load().plugins["github:demo/plugin0"].description)
+        for slug, row in normal.items():
+            if slug != "$meta":
+                row["version"] = "2.0"
+        self.assertEqual((await self.check(self.service())).updated, 15)
+        self.assertEqual(self.http.calls, [MARKET_API_URL] * 5)
+
     async def test_persisted_upgrade_holds_payloads_and_rebases_once(self):
         for version in (1, 2):
             with self.subTest(version=version):
@@ -228,6 +275,32 @@ class CloudMigrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((report.discovered, report.updated), (0, 0))
         self.assertFalse(self.store.load().market_baseline_pending)
         self.assertTrue(all(url == MARKET_API_URL for url in self.http.calls))
+
+    async def test_configuration_and_unsubscribe_affect_only_new_batches(self):
+        event = SimpleNamespace(
+            is_private_chat=lambda: False, unified_msg_origin=TARGET
+        )
+        update_subscription(self.store, event, subscribe=True)
+        service = self.service()
+        notifier = FakeNotifier({TARGET: [False], "configured": [False]})
+        service.notifier = notifier
+        await self.check(service)
+        self.http.payload = catalog("2.0")
+        await service.check(
+            enabled_sources={SourceKind.MARKET},
+            push_targets=["configured"],
+            max_items_per_push=10,
+        )
+        self.http.payload = catalog("3.0")
+        await self.check(service)
+        self.assertEqual([t for t, _ in notifier.calls], ["configured", TARGET, TARGET])
+        update_subscription(self.store, event, subscribe=False)
+        self.http.payload = catalog("4.0")
+        self.assertEqual((await self.check(service)).batches_created, 0)
+        service.clock = lambda: "2026-11-02T00:01:00Z"
+        await service.drain_pending()
+        self.assertEqual([t for t, _ in notifier.calls[3:]], ["configured", TARGET])
+        self.assertTrue(all("2.0" in msg for _, msg in notifier.calls[3:]))
 
     async def test_admin_discard_only_removes_quarantined_unsent_work(self):
         self.seed_legacy()

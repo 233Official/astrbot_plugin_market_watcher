@@ -42,6 +42,8 @@ AstrBot Cloud 是唯一市场事实来源，无旧目录回退，不采集旧发
 
 change detection 只比较白名单中的实质字段并生成 `discovered` 或 `updated`。来源失败、不完整响应和未建立基线的来源不得制造删除或伪变化；Star 波动不生成事件。
 
+Cloud 解析通过后，按条目键（改名时按规范仓库 ID）与同一端点的可信快照比较。只统计两轮都有的插件，每个插件不论丢失多少实质字段只算一次。至少 2 个插件从非空变为空且超过匹配数的 5%，或达到 10 个插件时，本轮市场报告 `market_field_loss`，保留原记录、快照和条件请求标记。单项清空和非空版本批量更新照常检测。首次采集没有对照；真实批量清空也可能触发保护，需核对 Cloud 数据，不能仅凭错误码判定原因。
+
 ---
 
 ## State schema 与原子持久化
@@ -49,6 +51,8 @@ change detection 只比较白名单中的实质字段并生成 `discovered` 或 
 `state.json` 使用严格 schema v3，保存来源快照、合并插件、GitHub cache/rate-limit、outbox、订阅和最后运行报告，并新增 `legacy_outbox_ids` 与 `market_baseline_pending`。未知结构、类型错误或更高 schema 版本会被拒绝。
 
 保存流程先写同目录临时文件、`fsync`、严格回读，再维护有效 `state.json.bak`，最后用原子替换更新主文件并同步目录。主文件损坏时读取备份；主文件和备份均无效时报告损坏，不静默覆盖证据。运行状态只写入 `StarTools.get_data_dir()` 提供的数据目录。
+
+检查和 drain 的全量读写交给工作线程，写入完成前不释放服务锁，取消时也等待写入结束。没有待投递批次、迁移或压缩时，检查只在结束时保存一次快照和报告。完成时间和总耗时不含最后一次报告落盘。图片窗口仍在逐目标发送前保存，发送结果逐目标保存，不合并这两个检查点。
 
 ---
 
@@ -77,6 +81,8 @@ change detection 只比较白名单中的实质字段并生成 `discovered` 或 
 
 outbox 压缩移除所有目标均为 sent/exhausted 的非隔离生产批次，保留仍需投递的数据、诊断批次和隔离批次。`status.py` 统计顶层字段字节数、观察/快照/队列对象计数，并输出安全来源完整性、分页和错误码；不展示目标或消息正文。
 
+压缩与 `compacted_exhausted` 累加在同一次保存中完成。只保留一个非负计数，不保留目标、消息或逐批历史；同一目标在两页耗尽算两次。旧 v3 缺此字段时从零开始。`status` 分列当前队列永久失败和累计压缩耗尽，检查报告显示当前队列永久失败加本轮已压缩耗尽。旧版本严格校验顶层字段，回退需使用升级前备份，并核对可能重复投递的历史批次。
+
 ---
 
 ## T2I 图片卡片投递
@@ -91,7 +97,7 @@ outbox 压缩移除所有目标均为 sent/exhausted 的非隔离生产批次，
 ### 分页与渲染
 
 - 图片卡片启用时，`create_batches` 按 `image_card_max_items`（默认 15，可选 5/10/15）均衡分页；每页根据事件数选择 1/2/3 列。纯文本保持 `max_items_per_push` 控制。每目标默认 60 秒窗口内最多尝试 2 页，相邻图片间隔默认 2 秒；超额页面保留 pending，独立 drain 续传，不增加 attempt，页码和 payload 跨重试、重启不变。
-- 每个到期 batch **最多调用一次** `html_render`。`AstrBotNotifier.prepare` 调用 `build_render_request()` 获取模板和数据，使用 `asyncio.wait_for` 施加严格超时。渲染结果存储在 notifier 实例上，多目标投递复用同一份 bytes。
+- 每个到期 batch **最多调用一次** `html_render`。`AstrBotNotifier.prepare` 调用 `build_render_request()` 获取模板和数据，使用 `asyncio.wait_for` 施加严格超时。同一批次的多个目标复用图片，生产队列由服务锁串行处理；每次 `test-push` 使用独立 notifier，不共享图片或发送模式。
 
 ### AstrBot 本地文件路径契约
 
@@ -102,7 +108,8 @@ outbox 压缩移除所有目标均为 sent/exhausted 的非隔离生产批次，
 ### 发送与回退
 
 - 当 `_pending_image_bytes` 非空时，`send` 优先通过 `Image.fromBytes()` 构造 AstrBot `MessageChain` 发送图片；图片发送**失败**时立即在同一 attempt 内发送原始 `message` 文本。
-- 图片或文本任一成功即标记该目标 `SENT`；两者均失败才增加 attempt 计数。
+- 纯文本和图片回退共用一条不超过 3500 字符的事实摘要。每项先保留变化类型和标题，同名时用规范 ID 区分，剩余空间再分配给版本、用途等详情。超长时缩短详情，不省略整项。
+- 每次尝试只计一次 attempt。图片或完整文本任一发送成功才标记该目标 `SENT`，文本也失败则按原规则重试。
 - 渲染异常、超时、返回空值或非法 bytes、本地文件路径读取失败、文件内容非图片等均等价于图片不可用，直接使用文本路径，**不触发**文本回退内的额外渲染或重试。
 - `asyncio.CancelledError` 必须传播，不落入文本回退路径。
 
@@ -211,7 +218,7 @@ AstrBot v4.26.6 停用插件后可能保留已绑定 handler，再启用时形�
 
 Notifier 始终只接收 `self.html_render`（callable 时）或 `None`，不使用模块级 API 作为发送 fallback。该日志用于定位 `mode=text` 时 renderer 来源不可用的根因。
 
-`test_push()` 方法的第一个 INFO 日志（`test-push diagnostic`）包含 `instance_marker`、`notifier_marker`、`runtime_marker`、`image_card`、`plugin_callable`、`notifier_callable`、`condition`、`notifier_present`、`service_present`，用于确认 `initialize` 与命令是否使用同一实例。
+`test-push diagnostic` 的 `instance_marker` 标识插件实例；`notifier_marker` 标识当前测试专用的 notifier，不应与生产队列共用。
 
 `AstrBotNotifier.prepare()` 始终使用 `return_url=False, options=options` 关键字参数调用 renderer，并对每次调用记录结构化日志（`prepare diagnostic`），覆盖所有路径：`skipped` / `image_ready`（含 `source=bytes/file`、`image_kind`、`size`） / `invalid_image`（含安全 `invalid_signature`、`size`） / `string`（仅 URL/非文件路径，含 `string_kind`、安全 `suffix`） / `none` / `exception`（仅 `error_type`） / `timeout` / `cancelled`。日志不含原始路径、URL、异常 message 或凭据。
 

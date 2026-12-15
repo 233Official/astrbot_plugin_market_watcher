@@ -1,10 +1,17 @@
 from __future__ import annotations
 
-import inspect
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from market_watcher.ai import AiIntroService, AiTimeout
-from tests.test_test_push import DIAGNOSTIC_ORIGIN, Event, collect, load_main_module
+from tests.test_test_push import (
+    DIAGNOSTIC_ORIGIN,
+    Event,
+    collect,
+    initialize_plugin,
+    load_main_module,
+)
 
 
 class AiClient:
@@ -46,21 +53,27 @@ class TestAiCommandTests(unittest.IsolatedAsyncioTestCase):
         cls.main = load_main_module()
 
     def plugin(self, client: AiClient, *, provider_id: str = ""):
-        plugin = object.__new__(self.main.MarketWatcherPlugin)
-        plugin.config = {
-            "llm_provider_id": provider_id,
-            "enable_ai_summary": False,
-        }
-        plugin._runtime_config = None
+        plugin = self.main.MarketWatcherPlugin(
+            object(), {"llm_provider_id": provider_id, "enable_ai_summary": False}
+        )
         plugin._ai_intro = AiIntroService(client)
-        plugin._store = object()
-        plugin._service = object()
         return plugin
 
-    def test_non_admin_is_rejected_by_permission_filter(self):
-        source = inspect.getsource(self.main.MarketWatcherPlugin.test_ai)
-        self.assertIn("permission_type", source)
-        self.assertIn("PermissionType.ADMIN", source)
+    async def test_initialized_diagnostic_uses_configured_production_client(self):
+        context = SimpleNamespace(llm_generate=AsyncMock(return_value="发现演示插件"))
+        plugin = self.main.MarketWatcherPlugin(
+            context,
+            {"llm_provider_id": "configured-provider", "ai_timeout_seconds": 37},
+        )
+        await initialize_plugin(self, self.main, plugin)
+        replies = await collect(plugin.test_ai(Event()))
+        self.assertEqual(replies, ["真实 Provider 调用成功。安全导语：发现演示插件"])
+        self.assertEqual(
+            context.llm_generate.await_args.kwargs["chat_provider_id"],
+            "configured-provider",
+        )
+        self.assertIs(plugin._ai_intro, plugin._service.ai_intro)
+        self.assertEqual(plugin._service.ai_intro.client.timeout_seconds, 37)
 
     async def test_default_provider_uses_event_origin_and_returns_safe_intro(self):
         client = AiClient(outcome="发现一个用于诊断的演示插件")

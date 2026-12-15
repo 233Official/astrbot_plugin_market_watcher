@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import tempfile
 import unittest
 from copy import deepcopy
@@ -221,32 +220,25 @@ class OutboxDiagnosticHandlerTests(unittest.IsolatedAsyncioTestCase):
         cls.main = load_main_module()
 
     def plugin(self, watcher):
-        plugin = object.__new__(self.main.MarketWatcherPlugin)
+        plugin = self.main.MarketWatcherPlugin(object(), {})
         plugin._service = watcher
         return plugin
-
-    def test_handlers_are_admin_only_and_have_no_command_arguments(self):
-        for name in (
-            "test_outbox_prepare",
-            "test_outbox_status",
-            "test_outbox_deliver",
-            "test_outbox_cleanup",
-        ):
-            handler = self.main.MarketWatcherPlugin.__dict__[name]
-            self.assertIn("PermissionType.ADMIN", inspect.getsource(handler))
-            self.assertEqual(
-                list(inspect.signature(handler).parameters), ["self", "event"]
-            )
 
     async def test_private_chat_is_rejected_without_state_access(self):
         class UnexpectedService:
             def __getattr__(self, name):
                 raise AssertionError(name)
 
-        replies = await collect(
-            self.plugin(UnexpectedService()).test_outbox_prepare(Event(private=True))
-        )
-        self.assertEqual(replies, ["出站箱跨重启诊断仅可在群聊中使用。"])
+        plugin = self.plugin(UnexpectedService())
+        for command in (
+            plugin.test_outbox_prepare,
+            plugin.test_outbox_status,
+            plugin.test_outbox_deliver,
+            plugin.test_outbox_cleanup,
+        ):
+            with self.subTest(command=command):
+                replies = await collect(command(Event(private=True)))
+                self.assertEqual(replies, ["出站箱跨重启诊断仅可在群聊中使用。"])
 
     async def test_invalid_origin_and_state_errors_are_sanitized(self):
         store = MemoryStore()

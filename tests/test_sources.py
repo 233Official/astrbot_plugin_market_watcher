@@ -167,6 +167,35 @@ class MarketSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.success)
         self.assertEqual(result.error_code, "no_valid_plugins")
 
+    async def test_bulk_loss_uses_matching_cloud_rows_not_total_feed_size(self):
+        original = {
+            f"old{i}": {
+                "name": f"demo{i}",
+                "repo": f"https://github.com/example/demo{i}",
+                "version": "1.0",
+            }
+            for i in range(3)
+        }
+        changed = {f"new{i}": {"name": f"new{i}", "version": "1.0"} for i in range(50)}
+        for slug, item in original.items():
+            changed[f"renamed-{slug}"] = {**item, "version": ""}
+        http = FakeHttpClient(
+            [
+                response(200, original),
+                response(200, changed, headers={"ETag": '"broken"'}),
+                response(304),
+            ]
+        )
+        fetcher = MarketFetcher(http, clock=lambda: NOW)
+        seed = await fetcher.fetch()
+        previous = source_state(MARKET_API_URL, seed.observations)
+        rejected = await fetcher.fetch(previous)
+        self.assertFalse(rejected.complete)
+        self.assertEqual(rejected.error_code, "market_field_loss")
+        restored = await fetcher.fetch(previous)
+        self.assertEqual(http.calls[-1][1], {"If-None-Match": '"old"'})
+        self.assertEqual(restored.observations, seed.observations)
+
     async def test_meta_counts_and_times_never_change_plugin_content(self) -> None:
         first_payload = fixture("market_api.json")
         second_payload = deepcopy(first_payload)

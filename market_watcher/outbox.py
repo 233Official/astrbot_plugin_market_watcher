@@ -25,6 +25,7 @@ from .models import (
     ImageDeliveryWindow,
     WatcherState,
 )
+from .state import StateSaver, checkpoint
 from .summary import MAX_MESSAGE_LENGTH, chunk_events, render_summary
 
 MAX_TARGET_LENGTH = 512
@@ -45,10 +46,6 @@ class Notifier(Protocol):
     def clear_prepared(self) -> None:
         """Clear stored image bytes and delivery mode after a batch completes."""
         ...
-
-
-class StateSaver(Protocol):
-    def save(self, state: WatcherState) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +102,7 @@ def compact_terminal_batches(state: WatcherState) -> OutboxCompactionStats:
                 for target_state in batch.targets.values()
             )
             del state.outbox[batch_id]
+    state.compacted_exhausted += removed_exhausted_targets
     return OutboxCompactionStats(
         removed_batches=removed_batches,
         removed_sent_targets=removed_sent_targets,
@@ -326,7 +324,7 @@ async def deliver_pending(
                         clock(),
                         image_window_seconds,
                     )
-                    saver.save(state)
+                    await checkpoint(saver, state)
                 target_state.last_attempt_at = clock()
                 try:
                     success, error_code = await notifier.send(
@@ -355,11 +353,11 @@ async def deliver_pending(
                         pending += 1
                         if group_id is not None:
                             blocked_groups.add((group_id, target_state.target))
-                saver.save(state)
+                await checkpoint(saver, state)
         finally:
             notifier.clear_prepared()
     if normalized:
-        saver.save(state)
+        await checkpoint(saver, state)
     return sent, pending
 
 

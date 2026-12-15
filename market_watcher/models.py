@@ -899,6 +899,7 @@ class WatcherState:
     last_run: dict[str, Any] = field(default_factory=dict)
     legacy_outbox_ids: list[str] = field(default_factory=list)
     market_baseline_pending: bool = False
+    compacted_exhausted: int = 0
 
     def __post_init__(self) -> None:
         self.subscriptions = _subscriptions(self.subscriptions, "state.subscriptions")
@@ -916,6 +917,7 @@ class WatcherState:
             "last_run": self.last_run,
             "legacy_outbox_ids": sorted(self.legacy_outbox_ids),
             "market_baseline_pending": self.market_baseline_pending,
+            "compacted_exhausted": self.compacted_exhausted,
             "outbox": {key: self.outbox[key].to_dict() for key in sorted(self.outbox)},
             "plugins": {
                 key: self.plugins[key].to_dict() for key in sorted(self.plugins)
@@ -976,7 +978,14 @@ class WatcherState:
                 **{key: item for key, item in data.items() if key != "github_cache"},
                 "github": GitHubState().to_dict(),
             }
+        if "compacted_exhausted" in data:
+            fields.add("compacted_exhausted")
         _required(data, fields, "state")
+        exhausted = _int(
+            data.get("compacted_exhausted", 0), "state.compacted_exhausted"
+        )
+        if exhausted < 0:
+            raise ModelValidationError("state.compacted_exhausted cannot be negative")
         version = _int(data["schema_version"], "state.schema_version")
         sources = _dict(data["sources"], "state.sources")
         plugins = _dict(data["plugins"], "state.plugins")
@@ -1094,6 +1103,7 @@ class WatcherState:
             outbox=parsed_outbox,
             image_delivery_windows=parsed_windows,
             legacy_outbox_ids=legacy_ids,
+            compacted_exhausted=exhausted,
             market_baseline_pending=_bool(
                 data["market_baseline_pending"], "state.market_baseline_pending"
             ),

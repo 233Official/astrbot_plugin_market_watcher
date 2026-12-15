@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import tempfile
 import unittest
 from copy import deepcopy
+from pathlib import Path
+from threading import Event
 
 from market_watcher.models import (
     DeliveryBatch,
@@ -12,6 +16,7 @@ from market_watcher.models import (
 )
 from market_watcher.outbox import OUTBOX_DIAGNOSTIC_PREFIX, compact_terminal_batches
 from market_watcher.service import MarketWatcherService
+from market_watcher.state import JsonStateStore
 
 NOW = "2026-08-20T12:00:00Z"
 
@@ -119,6 +124,56 @@ class OutboxCompactionServiceTests(unittest.IsolatedAsyncioTestCase):
             notifier=notifier or Notifier(),
             clock=lambda: NOW,
         )
+
+    async def test_cancel_during_checkpoint_keeps_lock_until_writer_finishes(self):
+        started = asyncio.Event()
+        release = Event()
+        loop = asyncio.get_running_loop()
+
+        class BlockingStore(MemoryStore):
+            def save(self, state):
+                loop.call_soon_threadsafe(started.set)
+                if not release.wait(timeout=2):
+                    raise TimeoutError("test writer not released")
+                super().save(state)
+
+        work = batch("batch:page", (DeliveryStatus.PENDING,))
+        store = BlockingStore(WatcherState(outbox={work.batch_id: work}))
+        service = self.service(store)
+        task = asyncio.create_task(service.drain_pending())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1)
+            task.cancel()
+            await asyncio.sleep(0)
+            self.assertTrue(service.lock.locked())
+        finally:
+            release.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertFalse(service.lock.locked())
+        self.assertEqual(store.state.outbox, {})
+
+    async def test_terminal_outcomes_survive_restart_without_replay(self):
+        for outcomes in ((True, True), (False, False), (True, False)):
+            with self.subTest(outcomes=outcomes), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "state.json"
+                store = JsonStateStore(path)
+                work = batch(
+                    "batch:page", (DeliveryStatus.PENDING,) * 2, max_attempts=1
+                )
+                store.save(WatcherState(outbox={work.batch_id: work}))
+                notifier = Notifier(*((ok, None) for ok in outcomes))
+                stats = await self.service(store, notifier).drain_pending()
+                self.assertEqual(stats["sent"], sum(outcomes))
+                self.assertEqual(len(notifier.calls), 2)
+                restarted = JsonStateStore(path)
+                await self.service(restarted, notifier).drain_pending()
+                self.assertEqual(len(notifier.calls), 2)
+                restored = restarted.load()
+                self.assertEqual(restored.outbox, {})
+                self.assertEqual(restored.compacted_exhausted, outcomes.count(False))
+                self.assertNotIn("safe message", path.read_text())
+                self.assertNotIn("target:", path.read_text())
 
     async def test_next_outbox_due_is_read_only(self):
         item = batch("batch:pending", (DeliveryStatus.PENDING,))

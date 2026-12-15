@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
+from collections.abc import Iterator
 from urllib.parse import urlsplit
 
 from .models import ChangeEvent, ChangeKind, SourceKind
@@ -40,60 +42,98 @@ def render_summary(
     *,
     total_items: int | None = None,
 ) -> str:
-    lines = [
-        "AstrBot 插件市场变化",
-        f"第 {batch_index}/{batch_total} 批，共 {total_items or len(events)} 项",
-    ]
+    header = (
+        "AstrBot 插件市场变化\n"
+        f"第 {batch_index}/{batch_total} 批，共 {total_items or len(events)} 项"
+    )
+    if not events:
+        return header
+
+    # Include both newlines in each item's share. Even at the text limit of
+    # 50 items, each event has room for its kind and a recognizable title.
+    available = MAX_MESSAGE_LENGTH - len(header)
+    share = available // len(events)
+    titles = []
+    prefixes = []
     for event in events:
         record = event.current
-        event_name = "新增" if event.kind is ChangeKind.DISCOVERED else "实质更新"
-        title = _safe_text(record.display_name or record.name, 80)
-        item_lines = [f"\n- 【{event_name}】{title}"]
-        if record.version:
-            item_lines.append(f"  版本：{_safe_text(record.version, 40)}")
-        if record.description:
-            item_lines.append(f"  用途：{_safe_text(record.description, 240)}")
-        if record.github_metadata_status != "disabled":
-            if record.stars is None:
-                item_lines.append("  Star：未知")
-            elif record.github_metadata_fetched_at:
-                stale = (
-                    "，stale"
-                    if record.github_metadata_status not in {"fresh", "ok"}
-                    else ""
-                )
-                item_lines.append(
-                    "  Star："
-                    f"{record.stars}（缓存于 "
-                    f"{record.github_metadata_fetched_at}{stale}）"
-                )
-            else:
-                item_lines.append(f"  Star（当前或缓存值）：{record.stars}")
-        if event.changed_fields:
-            changed = [FIELD_NAMES.get(item, item) for item in event.changed_fields]
-            item_lines.append(f"  变化字段：{', '.join(changed)}")
-        sources = sorted({SOURCE_NAMES[item.source_kind] for item in record.evidence})
-        if sources:
-            item_lines.append(f"  来源：{', '.join(sources)}")
-        links = []
-        for evidence in record.evidence:
-            link = _safe_url(evidence.source_url)
-            if link and link not in links:
-                links.append(link)
-        if links:
-            item_lines.append(f"  链接：{links[0]}")
-        candidate = "\n".join((*lines, *item_lines))
-        if len(candidate) > MAX_MESSAGE_LENGTH:
-            lines.append("\n（其余内容因长度限制已省略）")
+        kind = "新增" if event.kind is ChangeKind.DISCOVERED else "实质更新"
+        prefix = f"\n\n- 【{kind}】"
+        limit = min(80, share - len(prefix))
+        if limit < 1:
+            raise ValueError("Too many events for one summary")
+        titles.append(
+            _safe_text(record.display_name or record.name, limit, keep_tail=True)
+        )
+        prefixes.append(prefix)
+
+    counts = Counter(titles)
+    parts = [header]
+    for index, event in enumerate(events):
+        prefix = prefixes[index]
+        title = titles[index]
+        if counts[title] > 1:
+            limit = share - len(prefix)
+            identity = _safe_text(event.canonical_id, limit, keep_tail=True)
+            title = (
+                f"{title} ({identity})"
+                if len(title) + len(identity) + 3 <= limit
+                else identity
+            )
+        budget = available // (len(events) - index)
+        heading = prefix + title
+        parts.append(heading)
+        available -= len(heading)
+        budget -= len(heading)
+        for line in _details(event, budget):
+            if len(line) > budget:
+                continue
+            parts.append(line)
+            available -= len(line)
+            budget -= len(line)
+            if not budget:
+                break
+    return "".join(parts)
+
+
+def _details(event: ChangeEvent, budget: int) -> Iterator[str]:
+    record = event.current
+    if record.version:
+        version = f"\n  版本：{_safe_text(record.version, 40)}"
+        yield version
+        budget -= len(version)
+    description_limit = min(240, budget - len("\n  用途："))
+    if record.description and description_limit > 1:
+        yield f"\n  用途：{_safe_text(record.description, description_limit)}"
+    if record.github_metadata_status != "disabled":
+        if record.stars is None:
+            yield "\n  Star：未知"
+        elif record.github_metadata_fetched_at:
+            stale = (
+                "，stale"
+                if record.github_metadata_status not in {"fresh", "ok"}
+                else ""
+            )
+            yield (
+                f"\n  Star：{record.stars}（缓存于 "
+                f"{record.github_metadata_fetched_at}{stale}）"
+            )
+        else:
+            yield f"\n  Star（当前或缓存值）：{record.stars}"
+    if event.changed_fields:
+        changed = [FIELD_NAMES.get(item, item) for item in event.changed_fields]
+        yield f"\n  变化字段：{', '.join(changed)}"
+    sources = sorted({SOURCE_NAMES[item.source_kind] for item in record.evidence})
+    if sources:
+        yield f"\n  来源：{', '.join(sources)}"
+    for evidence in record.evidence:
+        link = _safe_url(evidence.source_url)
+        if link:
+            yield f"\n  链接：{link}"
             break
-        lines.extend(item_lines)
-    rendered = "\n".join(lines)
-    if len(rendered) > MAX_MESSAGE_LENGTH:
-        return rendered[: MAX_MESSAGE_LENGTH - 1].rstrip() + "…"
-    return rendered
 
 
-def _safe_text(value: str, limit: int) -> str:
+def _safe_text(value: str, limit: int, *, keep_tail: bool = False) -> str:
     value = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value))
     value = re.sub(r"\s+", " ", value).strip()
     translations = str.maketrans(
@@ -102,9 +142,13 @@ def _safe_text(value: str, limit: int) -> str:
     value = value.translate(translations)
     if value.startswith(("-", "+", ">", "#")):
         value = "·" + value[1:]
-    if len(value) > limit:
-        value = value[: max(0, limit - 1)].rstrip() + "…"
-    return value or "未命名插件"
+    value = value or "未命名插件"
+    if len(value) <= limit:
+        return value
+    if keep_tail and limit >= 3:
+        tail = (limit - 1) // 2
+        return value[: limit - tail - 1].rstrip() + "…" + value[-tail:]
+    return value[: limit - 1].rstrip() + "…"
 
 
 def _safe_url(value: str) -> str | None:

@@ -41,6 +41,7 @@ class StateDiagnostics:
     field_bytes: dict[str, int] = field(default_factory=dict)
     counts: dict[str, int] = field(default_factory=dict)
     available: bool = True
+    compacted_exhausted: int = 0
 
 
 def compact_json_bytes(value: Any) -> int:
@@ -96,6 +97,7 @@ def collect_state_diagnostics(
         state_file_bytes=disk_bytes,
         field_bytes=field_bytes,
         counts=counts,
+        compacted_exhausted=state.compacted_exhausted,
     )
 
 
@@ -275,6 +277,8 @@ def format_status(
             f"- 窗口节流目标：{throttled}",
             f"- 下次出站箱投递：{next_drain}",
             f"- 永久失败目标：{exhausted}",
+            "- 已压缩生产批次累计耗尽："
+            f"{diagnostics.compacted_exhausted if diagnostics.available else '未知'}",
             last_text,
         )
     )

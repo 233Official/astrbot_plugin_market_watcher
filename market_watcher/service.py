@@ -13,6 +13,7 @@ from .detect import detect_changes
 from .github import GitHubGateway, GitHubMetadataService
 from .merge import MERGED_FIELDS, SOURCE_PRIORITY, merge_sources
 from .models import (
+    ChangeEvent,
     DeliveryBatch,
     DeliveryStatus,
     DeliveryTargetState,
@@ -37,7 +38,7 @@ from .outbox import (
     next_outbox_due_at,
     validate_targets,
 )
-from .state import StateError
+from .state import StateError, checkpoint
 from .status import format_source_errors
 
 OUTBOX_DIAGNOSTIC_HOLD = "9999-12-31T23:59:59Z"
@@ -93,8 +94,8 @@ class MarketWatcherService:
     async def prepare_migration(self) -> dict[str, Any]:
         """Checkpoint schema migration before any background delivery starts."""
         async with self.lock:
-            state = self.store.load()
-            self.store.save(state)
+            state = await asyncio.to_thread(self.store.load)
+            await checkpoint(self.store, state)
             return _migration_status(state)
 
     async def migration_status(self) -> dict[str, Any]:
@@ -106,7 +107,7 @@ class MarketWatcherService:
         if action not in {"release", "discard"}:
             raise ValueError("expected release or discard")
         async with self.lock:
-            state = self.store.load()
+            state = await asyncio.to_thread(self.store.load)
             affected = len(state.legacy_outbox_ids)
             if action == "discard":
                 for batch_id in state.legacy_outbox_ids:
@@ -119,7 +120,7 @@ class MarketWatcherService:
                     if not batch.targets:
                         del state.outbox[batch_id]
             state.legacy_outbox_ids = []
-            self.store.save(state)
+            await checkpoint(self.store, state)
             return {**_migration_status(state), "affected_batches": affected}
 
     async def prepare_outbox_diagnostic(self, target: str) -> dict[str, int]:
@@ -129,7 +130,7 @@ class MarketWatcherService:
         normalized_target = clean_targets[0]
         batch_id = _diagnostic_batch_id(normalized_target)
         async with self.lock:
-            state = self.store.load()
+            state = await asyncio.to_thread(self.store.load)
             if batch_id not in state.outbox:
                 state.outbox[batch_id] = DeliveryBatch(
                     batch_id=batch_id,
@@ -146,12 +147,25 @@ class MarketWatcherService:
                         )
                     },
                 )
-                self.store.save(state)
+                await checkpoint(self.store, state)
             return _diagnostic_counts(state)
 
     async def outbox_diagnostic_status(self) -> dict[str, int]:
         async with self.lock:
             return _diagnostic_counts(self.store.load())
+
+    async def _deliver(
+        self, state: WatcherState, max_images: int, interval: int
+    ) -> tuple[int, int]:
+        return await deliver_pending(
+            state,
+            _CompactingSaver(self.store),
+            self.notifier,
+            now=self.clock(),
+            clock=self.clock,
+            max_images_per_delivery=max_images,
+            image_send_interval_seconds=interval,
+        )
 
     async def drain_pending(
         self,
@@ -166,22 +180,12 @@ class MarketWatcherService:
         stats contain no target identifiers.
         """
         async with self.lock:
-            state = self.store.load()
-            initial_compaction = compact_terminal_batches(state)
-            if initial_compaction.changed:
-                self.store.save(state)
-            saver = _CompactingSaver(self.store)
-            sent, pending = await deliver_pending(
-                state,
-                saver,
-                self.notifier,
-                now=self.clock(),
-                clock=self.clock,
-                max_images_per_delivery=max_images_per_delivery,
-                image_send_interval_seconds=image_send_interval_seconds,
+            state = await asyncio.to_thread(self.store.load)
+            if compact_terminal_batches(state).changed or state.market_baseline_pending:
+                await checkpoint(self.store, state)
+            sent, pending = await self._deliver(
+                state, max_images_per_delivery, image_send_interval_seconds
             )
-            if compact_terminal_batches(state).changed:
-                saver.save(state)
             now = self.clock()
             throttled = count_throttled(
                 state,
@@ -209,7 +213,7 @@ class MarketWatcherService:
     ) -> str | None:
         """Return the earliest UTC time outbox work can proceed (or None)."""
         async with self.lock:
-            state = self.store.load()
+            state = await asyncio.to_thread(self.store.load)
             return next_outbox_due_at(
                 state,
                 now=self.clock(),
@@ -224,7 +228,7 @@ class MarketWatcherService:
         image_send_interval_seconds: int = 2,
     ) -> dict[str, int]:
         async with self.lock:
-            state = self.store.load()
+            state = await asyncio.to_thread(self.store.load)
             released = 0
             for batch_id, batch in state.outbox.items():
                 if not batch_id.startswith(OUTBOX_DIAGNOSTIC_PREFIX):
@@ -237,15 +241,9 @@ class MarketWatcherService:
                         target_state.next_retry_at = None
                         released += 1
             if released:
-                self.store.save(state)
-            sent, _ = await deliver_pending(
-                state,
-                _CompactingSaver(self.store),
-                self.notifier,
-                now=self.clock(),
-                clock=self.clock,
-                max_images_per_delivery=max_images_per_delivery,
-                image_send_interval_seconds=image_send_interval_seconds,
+                await checkpoint(self.store, state)
+            sent, _ = await self._deliver(
+                state, max_images_per_delivery, image_send_interval_seconds
             )
             result = _diagnostic_counts(state)
             result["released"] = released
@@ -254,7 +252,7 @@ class MarketWatcherService:
 
     async def cleanup_outbox_diagnostic(self) -> dict[str, int]:
         async with self.lock:
-            state = self.store.load()
+            state = await asyncio.to_thread(self.store.load)
             diagnostic_ids = [
                 batch_id
                 for batch_id in state.outbox
@@ -262,7 +260,7 @@ class MarketWatcherService:
             ]
             for batch_id in diagnostic_ids:
                 del state.outbox[batch_id]
-            self.store.save(state)
+            await checkpoint(self.store, state)
             result = _diagnostic_counts(state)
             result["removed"] = len(diagnostic_ids)
             return result
@@ -333,18 +331,20 @@ class MarketWatcherService:
         report = RunReport(status="running", started_at=self.clock())
         report.run_id = _run_id(report.started_at)
         try:
-            state = self.store.load()
+            state = await asyncio.to_thread(self.store.load)
         except (StateError, ValueError, OSError):
             report.status = "state_error"
             report.error_code = "state_load_failed"
             report.finished_at = self.clock()
             return report
 
+        prior_exhausted = state.compacted_exhausted
         try:
-            compact_terminal_batches(state)
-            save_started = self.monotonic()
-            self.store.save(state)
-            self._record_phase(report, "save", save_started, state=state)
+            compacted = compact_terminal_batches(state)
+            if compacted.changed or state.outbox or state.market_baseline_pending:
+                save_started = self.monotonic()
+                await checkpoint(self.store, state)
+                self._record_phase(report, "save", save_started, state=state)
         except (StateError, OSError, ValueError):
             report.status = "state_save_failed"
             report.error_code = "state_save_failed"
@@ -352,16 +352,9 @@ class MarketWatcherService:
             return report
 
         try:
-            saver = _CompactingSaver(self.store)
             deliver_started = self.monotonic()
-            sent, _ = await deliver_pending(
-                state,
-                saver,
-                self.notifier,
-                now=self.clock(),
-                clock=self.clock,
-                max_images_per_delivery=max_images_per_delivery,
-                image_send_interval_seconds=image_send_interval_seconds,
+            sent, _ = await self._deliver(
+                state, max_images_per_delivery, image_send_interval_seconds
             )
             self._record_phase(report, "deliver", deliver_started, state=state)
         except (StateError, OSError, ValueError):
@@ -382,181 +375,7 @@ class MarketWatcherService:
         if report.invalid_targets:
             report.target_error_code = "invalid_push_targets"
 
-        previous_plugins = deepcopy(state.plugins)
-        baseline_sources: set[SourceKind] = set()
-        rebased_market_ids: set[str] = set()
-        successful = attempted = 0
-        source_order = (SourceKind.MARKET,)
-        fetch_started = self.monotonic()
-        for kind in source_order:
-            if kind not in enabled_sources:
-                continue
-            fetcher = self.fetchers.get(kind)
-            if fetcher is None:
-                continue
-            attempted += 1
-            old_state = state.sources.get(kind.value)
-            try:
-                result = await fetcher.fetch(old_state)
-            except Exception:
-                result = FetchResult(kind, False, False, error_code="fetch_exception")
-            if result.success and result.complete and result.endpoint:
-                successful += 1
-                report.sources_succeeded += 1
-                report.observations += len(result.observations)
-                if not (old_state and old_state.baseline_established):
-                    baseline_sources.add(kind)
-                if kind is SourceKind.MARKET and state.market_baseline_pending:
-                    rebased_market_ids.update(
-                        item.canonical_id for item in result.observations
-                    )
-                    baseline_sources.add(kind)
-                    state.market_baseline_pending = False
-                _record_aliases(state, old_state, result)
-                snapshot = EndpointSnapshot(
-                    endpoint=result.endpoint,
-                    pages_fetched=max(1, result.pages_fetched),
-                    etag=result.etag,
-                    last_modified=result.last_modified,
-                    observations={
-                        item.source_record_id: item for item in result.observations
-                    },
-                )
-                state.sources[kind.value] = SourceState(
-                    baseline_established=True,
-                    last_success_at=self.clock(),
-                    complete=True,
-                    observations=snapshot.observations,
-                    snapshots={result.endpoint: snapshot},
-                )
-            else:
-                report.sources_failed += 1
-                if old_state:
-                    preserved = deepcopy(old_state)
-                    preserved.complete = False
-                    preserved.error_code = result.error_code or "fetch_failed"
-                    state.sources[kind.value] = preserved
-                else:
-                    state.sources[kind.value] = SourceState(
-                        baseline_established=False,
-                        complete=False,
-                        error_code=result.error_code or "fetch_failed",
-                    )
-        self._record_phase(report, "fetch", fetch_started, state=state)
-
-        merge_started = self.monotonic()
-        previous_plugins = _resolve_previous_plugins(previous_plugins, state.id_aliases)
-        if successful:
-            state.plugins = merge_sources(
-                deepcopy(state.sources), previous_plugins, state.id_aliases
-            )
-        self._record_phase(report, "merge", merge_started, state=state)
-        detect_started = self.monotonic()
-        preliminary_events = (
-            detect_changes(previous_plugins, state.plugins, detected_at=self.clock())
-            if attempted and successful
-            else []
-        )
-        preliminary_events = _filter_silent_baselines(
-            [
-                event
-                for event in preliminary_events
-                if event.canonical_id not in rebased_market_ids
-            ],
-            baseline_sources,
-        )
-        self._record_phase(report, "detect", detect_started, state=state)
-        if self.github_metadata:
-            github_started = self.monotonic()
-            await self.github_metadata.enrich(
-                state,
-                state.plugins,
-                {event.canonical_id for event in preliminary_events},
-                include_star_count=include_star_count,
-            )
-            self._record_phase(report, "github", github_started, state=state)
-
-        if SourceKind.GITHUB_DISCOVERY in enabled_sources:
-            kind = SourceKind.GITHUB_DISCOVERY
-            fetcher = self.fetchers.get(kind)
-            if fetcher is not None:
-                fetch_started = self.monotonic()
-                attempted += 1
-                old_state = state.sources.get(kind.value)
-                try:
-                    result = await fetcher.fetch(old_state)
-                except Exception:
-                    result = FetchResult(
-                        kind, False, False, error_code="fetch_exception"
-                    )
-                if result.success and result.complete and result.endpoint:
-                    successful += 1
-                    report.sources_succeeded += 1
-                    report.observations += len(result.observations)
-                    if not (old_state and old_state.baseline_established):
-                        baseline_sources.add(kind)
-                    _record_aliases(state, old_state, result)
-                    snapshots = deepcopy(old_state.snapshots) if old_state else {}
-                    snapshot = EndpointSnapshot(
-                        endpoint=result.endpoint,
-                        pages_fetched=max(1, result.pages_fetched),
-                        etag=result.etag,
-                        last_modified=result.last_modified,
-                        observations={
-                            item.source_record_id: item for item in result.observations
-                        },
-                    )
-                    snapshots[result.endpoint] = snapshot
-                    state.sources[kind.value] = SourceState(
-                        baseline_established=True,
-                        last_success_at=self.clock(),
-                        complete=True,
-                        observations=snapshot.observations,
-                        snapshots=snapshots,
-                    )
-                else:
-                    report.sources_failed += 1
-                    if old_state:
-                        preserved = deepcopy(old_state)
-                        preserved.complete = False
-                        preserved.error_code = result.error_code or "fetch_failed"
-                        state.sources[kind.value] = preserved
-                    else:
-                        state.sources[kind.value] = SourceState(
-                            baseline_established=False,
-                            complete=False,
-                            error_code=result.error_code or "fetch_failed",
-                        )
-                self._record_phase(report, "fetch", fetch_started, state=state)
-                merge_started = self.monotonic()
-                state.plugins = merge_sources(
-                    deepcopy(state.sources), state.plugins, state.id_aliases
-                )
-                self._record_phase(report, "merge", merge_started, state=state)
-                if self.github_metadata:
-                    github_started = self.monotonic()
-                    self.github_metadata.apply_cache(
-                        state,
-                        state.plugins,
-                        include_star_count=include_star_count,
-                    )
-                    self._record_phase(report, "github", github_started, state=state)
-        events = []
-        if attempted and successful:
-            detect_started = self.monotonic()
-            events = detect_changes(
-                previous_plugins, state.plugins, detected_at=self.clock()
-            )
-            events = _filter_silent_baselines(
-                [
-                    event
-                    for event in events
-                    if event.canonical_id not in rebased_market_ids
-                ],
-                baseline_sources,
-            )
-            self._record_phase(report, "detect", detect_started, state=state)
-
+        events = await self._collect(state, report, enabled_sources, include_star_count)
         report.discovered = sum(event.kind.value == "discovered" for event in events)
         report.updated = sum(event.kind.value == "updated" for event in events)
         intro = None
@@ -598,7 +417,7 @@ class MarketWatcherService:
         report.batches_created = inserted
         report.status = (
             "failed"
-            if attempted and successful == 0
+            if report.sources_failed and not report.sources_succeeded
             else "partial"
             if report.sources_failed
             else "success"
@@ -609,57 +428,151 @@ class MarketWatcherService:
             report.github_requests_used = self.github_gateway.used
             report.github_requests_remaining = self.github_gateway.remaining
             report.github_error_code = state.github.rate_limit.error_code
-        state.last_run = report.to_dict()
-        try:
-            save_started = self.monotonic()
-            self.store.save(state)
-            self._record_phase(report, "save", save_started, state=state)
-        except (StateError, OSError, ValueError):
-            report.status = "state_save_failed"
-            report.error_code = "state_save_failed"
-            return report
-        try:
-            deliver_started = self.monotonic()
-            sent, _ = await deliver_pending(
-                state,
-                _CompactingSaver(self.store),
-                self.notifier,
-                now=self.clock(),
-                clock=self.clock,
-                max_images_per_delivery=max_images_per_delivery,
-                image_send_interval_seconds=image_send_interval_seconds,
-            )
-            self._record_phase(report, "deliver", deliver_started, state=state)
-        except (StateError, OSError, ValueError):
-            report.status = "delivery_state_save_failed"
-            report.error_code = "state_save_failed_after_delivery"
-            return report
-        report.targets_sent += sent
-        report.targets_pending = count_pending(state)
-        report.targets_exhausted = count_exhausted(state)
-        # This is the final operational state save. Completion telemetry is
-        # checkpointed once afterward and is outside the measured run boundary.
-        state.last_run = report.to_dict()
-        try:
-            save_started = self.monotonic()
-            self.store.save(state)
-            self._record_phase(report, "save", save_started, state=state)
-        except (StateError, OSError, ValueError):
-            report.status = "delivery_state_save_failed"
-            report.error_code = "state_save_failed_after_delivery"
-            report.finished_at = self.clock()
-            self._record_phase(report, "overall", overall_started, state=state)
-            return report
+        if state.outbox:
+            state.last_run = report.to_dict()
+            try:
+                save_started = self.monotonic()
+                await checkpoint(self.store, state)
+                self._record_phase(report, "save", save_started, state=state)
+            except (StateError, OSError, ValueError):
+                report.status = report.error_code = "state_save_failed"
+                return report
+            try:
+                deliver_started = self.monotonic()
+                sent, _ = await self._deliver(
+                    state, max_images_per_delivery, image_send_interval_seconds
+                )
+                self._record_phase(report, "deliver", deliver_started, state=state)
+            except (StateError, OSError, ValueError):
+                report.status = "delivery_state_save_failed"
+                report.error_code = "state_save_failed_after_delivery"
+                return report
+            report.targets_sent += sent
+            report.targets_pending = count_pending(state)
+        report.targets_exhausted = (
+            count_exhausted(state) + state.compacted_exhausted - prior_exhausted
+        )
+        # Completion telemetry and the final snapshot share one atomic checkpoint.
         report.finished_at = self.clock()
         state.updated_at = report.finished_at
         self._record_phase(report, "overall", overall_started, state=state)
         state.last_run = report.to_dict()
         try:
-            self.store.save(state)
+            await checkpoint(self.store, state)
         except (StateError, OSError, ValueError):
-            report.status = "delivery_state_save_failed"
-            report.error_code = "state_save_failed_after_delivery"
+            if report.targets_sent or report.batches_created:
+                report.status = "delivery_state_save_failed"
+                report.error_code = "state_save_failed_after_delivery"
+            else:
+                report.status = report.error_code = "state_save_failed"
         return report
+
+    async def _fetch_source(
+        self,
+        kind: SourceKind,
+        state: WatcherState,
+        report: RunReport,
+        baselines: set[SourceKind],
+    ) -> bool:
+        started = self.monotonic()
+        old = state.sources.get(kind.value)
+        try:
+            result = await self.fetchers[kind].fetch(old)
+        except Exception:
+            result = FetchResult(kind, False, False, error_code="fetch_exception")
+        if not (result.success and result.complete and result.endpoint):
+            report.sources_failed += 1
+            entry = state.sources.setdefault(kind.value, SourceState())
+            entry.complete = False
+            entry.error_code = result.error_code or "fetch_failed"
+            self._record_phase(report, "fetch", started, state=state)
+            return False
+
+        report.sources_succeeded += 1
+        report.observations += len(result.observations)
+        if not old or not old.baseline_established:
+            baselines.add(kind)
+        _record_aliases(state, old, result)
+        snapshot = EndpointSnapshot(
+            endpoint=result.endpoint,
+            pages_fetched=max(1, result.pages_fetched),
+            etag=result.etag,
+            last_modified=result.last_modified,
+            observations={item.source_record_id: item for item in result.observations},
+        )
+        snapshots = old.snapshots if kind is SourceKind.GITHUB_DISCOVERY and old else {}
+        snapshots[result.endpoint] = snapshot
+        state.sources[kind.value] = SourceState(
+            baseline_established=True,
+            last_success_at=self.clock(),
+            complete=True,
+            observations=snapshot.observations,
+            snapshots=snapshots,
+        )
+        self._record_phase(report, "fetch", started, state=state)
+        return True
+
+    async def _collect(
+        self,
+        state: WatcherState,
+        report: RunReport,
+        enabled: set[SourceKind],
+        include_star_count: bool,
+    ) -> list[ChangeEvent]:
+        baselines: set[SourceKind] = set()
+        rebased: set[str] = set()
+        previous = state.plugins
+        events: list[ChangeEvent] = []
+        # Enrich market changes before discovery spends the remaining GitHub budget.
+        for kind in (SourceKind.MARKET, SourceKind.GITHUB_DISCOVERY):
+            if (
+                kind in enabled
+                and kind in self.fetchers
+                and await self._fetch_source(kind, state, report, baselines)
+            ):
+                if kind is SourceKind.MARKET and state.market_baseline_pending:
+                    baselines.add(kind)
+                    rebased.update(
+                        item.canonical_id
+                        for item in state.sources[kind.value].observations.values()
+                    )
+                    state.market_baseline_pending = False
+                started = self.monotonic()
+                if state.id_aliases:
+                    previous = _resolve_previous_plugins(previous, state.id_aliases)
+                state.plugins = merge_sources(
+                    state.sources,
+                    previous if kind is SourceKind.MARKET else state.plugins,
+                    state.id_aliases,
+                )
+                self._record_phase(report, "merge", started, state=state)
+                started = self.monotonic()
+                changes = detect_changes(
+                    previous, state.plugins, detected_at=self.clock()
+                )
+                events = _filter_silent_baselines(
+                    [event for event in changes if event.canonical_id not in rebased],
+                    baselines,
+                )
+                self._record_phase(report, "detect", started, state=state)
+            elif kind is SourceKind.GITHUB_DISCOVERY:
+                continue
+
+            if self.github_metadata:
+                started = self.monotonic()
+                if kind is SourceKind.MARKET:
+                    await self.github_metadata.enrich(
+                        state,
+                        state.plugins,
+                        {event.canonical_id for event in events},
+                        include_star_count=include_star_count,
+                    )
+                else:
+                    self.github_metadata.apply_cache(
+                        state, state.plugins, include_star_count=include_star_count
+                    )
+                self._record_phase(report, "github", started, state=state)
+        return events
 
     def _record_phase(
         self,

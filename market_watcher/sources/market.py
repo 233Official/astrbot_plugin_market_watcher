@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from ..detect import UPDATE_FIELDS
 from ..errors import classify_exception
 from ..http import HttpClient, HttpResponse
 from ..models import FetchResult, SourceKind, SourceObservation, SourceState
@@ -80,7 +81,19 @@ class MarketFetcher:
             return _failure(
                 endpoint, response, "invalid_json", "response was not valid JSON"
             )
-        return self._parse(payload, endpoint, response)
+        result = self._parse(payload, endpoint, response)
+        if (
+            result.complete
+            and snapshot
+            and _bulk_field_loss(snapshot.observations, result.observations)
+        ):
+            return _failure(
+                endpoint,
+                response,
+                "market_field_loss",
+                "multiple known plugins lost substantive fields",
+            )
+        return result
 
     def _parse(
         self,
@@ -146,6 +159,23 @@ class MarketFetcher:
                 else "market payload contained no valid plugins"
             ),
         )
+
+
+def _bulk_field_loss(
+    previous: dict[str, SourceObservation], current: list[SourceObservation]
+) -> bool:
+    """Compare overlapping Cloud records only; a missing row isn't a deletion."""
+    by_id = {item.canonical_id: item for item in previous.values()}
+    matched = losses = 0
+    for item in current:
+        old = previous.get(item.source_record_id) or by_id.get(item.canonical_id)
+        if old is None:
+            continue
+        matched += 1
+        if any(getattr(old, key) and not getattr(item, key) for key in UPDATE_FIELDS):
+            losses += 1
+    # Allow isolated clears. Bound the absolute blast radius on large catalogs.
+    return losses >= 10 or (losses >= 2 and losses > matched * 0.05)
 
 
 def _market_observation(

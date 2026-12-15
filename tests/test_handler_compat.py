@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import ast
-import inspect
 import sys
-import textwrap
 import unittest
 from contextlib import contextmanager
 from functools import partial
@@ -11,7 +8,7 @@ from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 from market_watcher import astrbot_handler_compat as compat
-from tests.test_test_push import Event, Notifier, collect, load_main_module
+from tests.test_test_push import Event, collect, initialize_plugin, load_main_module
 
 
 class Registry:
@@ -167,55 +164,41 @@ class HandlerCompatTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reenable_normalization_uses_new_test_push_instance(self):
         main = load_main_module()
-        plugin_type_ = main.MarketWatcherPlugin
-        original = plugin_type_.__dict__["test_push"]
-        old = object.__new__(plugin_type_)
-        new = object.__new__(plugin_type_)
-        old._notifier = None
-        old.config = {"enable_image_card": False}
-        new_notifier = Notifier()
-        new._notifier = new_notifier
-        new.config = {"enable_image_card": False}
-        new._runtime_config = None
+        old_context = SimpleNamespace(send_message=mock.AsyncMock(return_value=True))
+        new_context = SimpleNamespace(send_message=mock.AsyncMock(return_value=True))
+        old = main.MarketWatcherPlugin(old_context, {})
+        new = main.MarketWatcherPlugin(new_context, {"enable_image_card": False})
         metadata = SimpleNamespace(
             handler_name="test_push",
-            handler=partial(partial(original, old), new),
+            handler=partial(main.MarketWatcherPlugin.test_push, old, new),
         )
-        registry = Registry([metadata])
-        with installed_registry(registry):
-            self.assertEqual(compat.normalize_plugin_handler_bindings(new), 1)
-        replies = await collect(metadata.handler(Event()))
-        self.assertEqual(len(new_notifier.calls), 1)
+        with installed_registry(Registry([metadata])):
+            await initialize_plugin(self, main, new)
+        event = Event()
+        replies = await collect(metadata.handler(event))
+        old_context.send_message.assert_not_awaited()
+        new_context.send_message.assert_awaited_once()
+        target, chain = new_context.send_message.await_args.args
+        self.assertEqual(target, event.unified_msg_origin)
+        self.assertIn("主动推送测试", chain.chain[0])
         self.assertIn("已发送", replies[0])
 
-    def test_command_filter_handler_params_remain_empty(self):
+    async def test_failed_resource_setup_still_unbinds_stale_instance(self):
         main = load_main_module()
-        original = main.MarketWatcherPlugin.__dict__["test_push"]
-        parameters = tuple(inspect.signature(original).parameters.values())
-        self.assertEqual([item.name for item in parameters], ["self", "event"])
-        self.assertFalse(
-            any(item.kind is inspect.Parameter.VAR_POSITIONAL for item in parameters)
+        old = main.MarketWatcherPlugin(object(), {})
+        new = main.MarketWatcherPlugin(object(), {})
+        metadata = SimpleNamespace(
+            handler_name="test_push",
+            handler=partial(main.MarketWatcherPlugin.test_push, old, new),
         )
-        self.assertEqual(parameters[2:], ())
-
-    def test_initialize_normalizes_before_resources_or_await(self):
-        main = load_main_module()
-        source = textwrap.dedent(inspect.getsource(main.MarketWatcherPlugin.initialize))
-        function = ast.parse(source).body[0]
-        if not isinstance(function, ast.AsyncFunctionDef):
-            self.fail("initialize must remain an async function")
-        first = function.body[0]
-        if not isinstance(first, ast.Assign):
-            self.fail("initialize must normalize handlers first")
-        target = first.targets[0]
-        call = first.value
-        if not isinstance(target, ast.Name) or not isinstance(call, ast.Call):
-            self.fail("initialize handler normalization shape changed")
-        if not isinstance(call.func, ast.Name):
-            self.fail("initialize must call the compatibility boundary directly")
-        self.assertEqual(target.id, "normalized_handlers")
-        self.assertEqual(call.func.id, "normalize_plugin_handler_bindings")
-        self.assertFalse(any(isinstance(node, ast.Await) for node in ast.walk(first)))
+        with (
+            installed_registry(Registry([metadata])),
+            mock.patch.object(main.StarTools, "get_data_dir", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            await new.initialize()
+        replies = await collect(metadata.handler(Event()))
+        self.assertEqual(replies, ["市场观察器尚未完成初始化。"])
 
 
 if __name__ == "__main__":

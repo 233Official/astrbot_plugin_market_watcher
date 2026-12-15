@@ -639,8 +639,9 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             enabled_sources=set(), push_targets=[], max_items_per_push=10
         )
         self.assertEqual(report.targets_pending, 0)
-        self.assertEqual(report.targets_exhausted, 0)
-        self.assertEqual(store.state.last_run["targets_exhausted"], 0)
+        self.assertEqual(report.targets_exhausted, 1)
+        self.assertEqual(store.state.last_run["targets_exhausted"], 1)
+        self.assertEqual(store.state.compacted_exhausted, 1)
 
     async def test_service_persists_endpoint_page_count(self) -> None:
         item = observation(SourceKind.GITHUB_DISCOVERY, "one")

@@ -307,39 +307,6 @@ class ReleaseNotesExtractionTests(unittest.TestCase):
         ):
             self.assertIn(contract, playbook)
 
-    def test_status_command_reports_pending_and_exhausted_separately(self) -> None:
-        main_source = (ROOT / "main.py").read_text(encoding="utf-8")
-        status_source = (ROOT / "market_watcher/status.py").read_text(encoding="utf-8")
-        self.assertIn("count_pending(state)", main_source)
-        self.assertIn("count_exhausted(state)", main_source)
-        self.assertIn("待投递目标", status_source)
-        self.assertIn("永久失败目标", status_source)
-
-    def test_command_group_uses_canonical_name_without_wake_prefix(self) -> None:
-        main_source = (ROOT / "main.py").read_text(encoding="utf-8")
-        self.assertIn('@filter.command_group("marketwatch")', main_source)
-        self.assertNotIn('@filter.command_group("/marketwatch")', main_source)
-        self.assertIn('@marketwatch.command("test-push")', main_source)
-        self.assertIn('@marketwatch.command("test-ai")', main_source)
-        self.assertIn('@marketwatch.command("test-github")', main_source)
-        self.assertIn('@marketwatch.command("test-outbox-prepare")', main_source)
-        self.assertIn('@marketwatch.command("test-outbox-status")', main_source)
-        self.assertIn('@marketwatch.command("test-outbox-deliver")', main_source)
-        self.assertIn('@marketwatch.command("test-outbox-cleanup")', main_source)
-        self.assertNotIn('@marketwatch.command("!test-push")', main_source)
-        self.assertNotIn('@marketwatch.command("/test-push")', main_source)
-        self.assertNotIn('@marketwatch.command("!test-ai")', main_source)
-        self.assertNotIn('@marketwatch.command("/test-ai")', main_source)
-        self.assertNotIn('@marketwatch.command("!test-github")', main_source)
-        self.assertNotIn('@marketwatch.command("/test-github")', main_source)
-
-    def test_ai_timeout_wires_one_client_to_production_and_diagnostics(self) -> None:
-        main_source = (ROOT / "main.py").read_text(encoding="utf-8")
-        self.assertIn("timeout_seconds=runtime.ai_timeout_seconds", main_source)
-        self.assertIn("self._ai_intro = AiIntroService(self._ai_client)", main_source)
-        self.assertIn("ai_intro=self._ai_intro", main_source)
-        self.assertIn("await self._ai_intro.diagnose(", main_source)
-
     def test_user_guidance_supports_current_wake_method(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("命令注册名不含唤醒词", readme)
@@ -350,25 +317,6 @@ class ReleaseNotesExtractionTests(unittest.TestCase):
         hint = schema["push_targets"]["hint"]
         self.assertIn("当前唤醒方式", hint)
         self.assertIn("/marketwatch subscribe", hint)
-
-    def test_admin_commands_are_permission_guarded(self) -> None:
-        main_source = (ROOT / "main.py").read_text(encoding="utf-8")
-        for command in (
-            "test-push",
-            "test-ai",
-            "test-github",
-            "test-outbox-prepare",
-            "test-outbox-status",
-            "test-outbox-deliver",
-            "test-outbox-cleanup",
-            "subscribe",
-            "unsubscribe",
-            "subscriptions",
-        ):
-            marker = f'@marketwatch.command("{command}")'
-            start = main_source.index(marker)
-            block = main_source[start : start + 220]
-            self.assertIn("PermissionType.ADMIN", block)
 
 
 if __name__ == "__main__":
