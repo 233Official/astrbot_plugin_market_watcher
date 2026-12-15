@@ -121,20 +121,18 @@ def _timestamp(value: object) -> datetime | None:
 
 
 def latest_success(
-    scheduler_success: str | None,
     report: RunReport | None,
     sources: dict[str, SourceState],
     enabled_sources: set[SourceKind],
 ) -> str:
-    """Include partial success, as the scheduler does, and survive restarts."""
-    times = [_timestamp(scheduler_success)]
-    if report and report.status in {"success", "partial"} and report.sources_succeeded:
-        times.append(_timestamp(report.finished_at))
-    times.extend(
+    """A successful scheduler tick alone does not imply a source was checked."""
+    times = [
         _timestamp(source.last_success_at)
         for key, source in sources.items()
         if key in enabled_sources
-    )
+    ]
+    if report and report.status in {"success", "partial"} and report.sources_succeeded:
+        times.append(_timestamp(report.finished_at))
     latest = max((value for value in times if value is not None), default=None)
     return latest.strftime("%Y-%m-%d %H:%M UTC") if latest else "暂无记录"
 
@@ -155,6 +153,10 @@ def stored_status_report(data: dict[str, Any]) -> RunReport | None:
     try:
         report = RunReport(**data)
     except TypeError:
+        return None
+    if report.status not in ("success", "partial", "failed"):
+        return None
+    if type(data.get("targets_pending")) is not int:
         return None
     if not isinstance(report.phase_durations_ms, dict):
         return None

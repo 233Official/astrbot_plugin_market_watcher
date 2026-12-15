@@ -331,9 +331,9 @@ class MarketWatcherPlugin(Star):
             configured_targets = []
             effective_targets = []
             stored_report = {}
-        last = self._service.last_report if self._service else None
-        if last is None:
-            last = stored_status_report(stored_report)
+        # A check can complete while load() is in the worker. Only the persisted
+        # report belongs to the same snapshot as the queue and source counts.
+        last = stored_status_report(stored_report)
         scheduler = self._scheduler.status if self._scheduler else None
         scheduler_text = (
             "disabled"
@@ -345,7 +345,7 @@ class MarketWatcherPlugin(Star):
             else "stopped"
         )
         scheduler_success = scheduler.last_success_at if scheduler else None
-        last_success = latest_success(scheduler_success, last, sources, enabled_sources)
+        last_success = latest_success(last, sources, enabled_sources)
         renderer = getattr(self, "html_render", None)
         if not mode and state and runtime.enable_image_card and callable(renderer):
             request = build_status_request(
@@ -374,6 +374,18 @@ class MarketWatcherPlugin(Star):
             else unavailable_state_diagnostics(store.path)
         )
         last_text = last.to_chinese() if last else "暂无运行报告"
+        attempt = self._service.last_report if self._service else None
+        if attempt and attempt.status in {
+            "state_error",
+            "state_save_failed",
+            "delivery_state_save_failed",
+        }:
+            last_text += (
+                "\n\n最近一次检查失败（内存诊断，未计入历史报告）"
+                f"\n- 状态：{attempt.status}"
+                f"\n- 错误类别：{attempt.error_code or '未知'}"
+                "\n- 本次投递目标数：未统计"
+            )
         scheduler_error = (
             scheduler.last_error_code
             if scheduler and scheduler.last_error_code

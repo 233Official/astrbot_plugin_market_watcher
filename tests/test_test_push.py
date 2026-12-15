@@ -102,6 +102,9 @@ class StatusEvent(Event):
         super().__init__(private=True)
         self.send = AsyncMock(return_value=None)
 
+    def get_platform_name(self):
+        return "aiocqhttp"
+
     def chain_result(self, chain):
         return MessageChain(chain=chain)
 
@@ -144,7 +147,7 @@ async def initialize_plugin(case, main, plugin, state=None):
     stack.enter_context(
         patch.object(astrbot_adapter, "load_message_chain", return_value=MessageChain)
     )
-    image = SimpleNamespace(fromBytes=lambda data: data)
+    image = SimpleNamespace(fromBytes=lambda data: data, fromFileSystem=Path)
     stack.enter_context(
         patch.object(astrbot_adapter, "load_image_component", return_value=image)
     )

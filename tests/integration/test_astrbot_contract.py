@@ -56,6 +56,8 @@ class AstrBotContractIntegrationTests(unittest.TestCase):
                 plugin._store = self.main.JsonStateStore(Path(directory) / "state.json")
                 plugin.html_render = AsyncMock(return_value=IMAGE)
                 event = object.__new__(AstrMessageEvent)
+                event.session = "offline:GROUP_MESSAGE:example"
+                event.platform_meta = SimpleNamespace(name="aiocqhttp")
                 event.is_at_or_wake_command = True
                 event.send = AsyncMock(return_value=None)
 
@@ -67,6 +69,10 @@ class AstrBotContractIntegrationTests(unittest.TestCase):
                     return [r async for r in status.handler(plugin, event, **params)]
 
                 self.assertEqual(await invoke("marketwatch status"), [])
+                self.assertEqual(
+                    plugin.html_render.await_args.kwargs["umo"],
+                    event.unified_msg_origin,
+                )
                 event.send.assert_awaited_once()
                 (chain,) = event.send.await_args.args
                 image, caption = chain.chain

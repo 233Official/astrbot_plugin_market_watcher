@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import inspect
 import json as _json
 import os
 import time
@@ -136,15 +137,30 @@ async def send_status_card(
     """Reply to the triggering event without touching the outbox notifier."""
     template, data, options = request
     try:
-        image = await asyncio.wait_for(
-            renderer(template, data, return_url=False, options=options),
-            timeout=timeout,
-        )
+        # Older Star.html_render only supports the global renderer. Never retry a
+        # session-aware call without its origin, even if it raises TypeError.
+        kwargs = {"return_url": False, "options": options}
+        params = inspect.signature(renderer).parameters
+        if "umo" in params or any(p.kind == p.VAR_KEYWORD for p in params.values()):
+            origin = event.unified_msg_origin
+            if not origin:
+                return False
+            kwargs["umo"] = origin
+        image = await asyncio.wait_for(renderer(template, data, **kwargs), timeout)
         if isinstance(image, str) and os.path.isfile(image):
-            image = await asyncio.to_thread(_read_file_safe, image)
-        if not isinstance(image, bytes) or not _classify_image(image):
+            if not _classify_image(await asyncio.to_thread(_read_file_safe, image)):
+                return False
+            component = load_image_component().fromFileSystem(image)
+        elif isinstance(image, bytes) and _classify_image(image):
+            # QQ guild channels and guild DMs only attach a local file_image.
+            # A base64-only reply silently sends just the caption there.
+            if event.get_platform_name() == "qq_official":
+                raw = event.message_obj.raw_message
+                if getattr(raw, "channel_id", None) or getattr(raw, "guild_id", None):
+                    return False
+            component = load_image_component().fromBytes(image)
+        else:
             return False
-        component = load_image_component().fromBytes(image)
         result = event.chain_result([component]).message(caption).use_markdown(False)
         # Yielding an image defers sending until after the handler unwinds.
         # AstrMessageEvent.send returns None on success and raises on failure.

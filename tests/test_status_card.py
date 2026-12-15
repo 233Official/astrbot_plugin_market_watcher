@@ -63,17 +63,18 @@ class StatusCardTests(unittest.IsolatedAsyncioTestCase):
         await initialize_plugin(self, self.main, self.plugin, self.state)
         self.store = self.plugin._store
 
-    async def card(self):
+    async def card(self, expected_image=IMAGE):
         replies = await collect(self.plugin.status(self.event))
         self.assertEqual(replies, [])
         self.event.send.assert_awaited_once()
         (chain,) = self.event.send.await_args.args
-        self.assertEqual(chain.chain, [IMAGE, COMMAND])
+        self.assertEqual(chain.chain, [expected_image, COMMAND])
         self.assertFalse(chain.use_markdown_)
         self.context.send_message.assert_not_awaited()
         self.plugin.html_render.assert_awaited_once()
         args, kwargs = self.plugin.html_render.await_args
         self.assertIs(kwargs["return_url"], False)
+        self.assertEqual(kwargs["umo"], self.event.unified_msg_origin)
         options = kwargs["options"]
         self.assertEqual(options["viewport_width"], 760)
         self.assertLess(options["viewport_height"], 720)
@@ -129,12 +130,110 @@ class StatusCardTests(unittest.IsolatedAsyncioTestCase):
         path = self.store.path.with_name("CANARY.png")
         path.write_bytes(IMAGE)
         self.plugin.html_render.return_value = str(path)
-        card = await self.card()
+        card = await self.card(path)
         self.assertIn("自动检查关闭", card)
         self.assertIn("最近成功检查 暂无记录", card)
         self.assertIn("AstrBot 市场 尚未检查", card)
         self.assertIn("暂无报告", card)
         self.assertTrue(path.is_file())
+
+    async def test_newer_in_memory_report_is_not_part_of_loaded_snapshot(self):
+        self.plugin._service.last_report = RunReport(
+            status="success",
+            started_at=NOW,
+            finished_at="2026-07-20T12:23:45Z",
+            sources_succeeded=1,
+            targets_pending=8,
+        )
+        card = await self.card()
+        self.assertIn("最近成功检查 2026-07-20 12:01 UTC", card)
+        self.assertIn("待投递 0", card)
+        self.assertIn("当时待投递 2", card)
+        self.assertNotIn("当时待投递 8", card)
+        text = await self.details("text")
+        self.assertIn("已发送/待处理/永久失败目标：0/2/0", text)
+        self.assertNotIn("0/8/0", text)
+
+    async def test_save_failure_does_not_replace_last_persisted_counts_with_zeros(self):
+        self.plugin._service.last_report = RunReport(
+            status="state_save_failed", started_at=NOW, error_code="state_save_failed"
+        )
+        card = await self.card()
+        self.assertIn("当时待投递 2", card)
+        text = await self.details("text")
+        self.assertIn("已发送/待处理/永久失败目标：0/2/0", text)
+        self.assertIn("状态：state_save_failed", text)
+        self.assertIn("本次投递目标数：未统计", text)
+        self.store.save(WatcherState())
+        self.plugin.html_render.reset_mock()
+        self.event.send.reset_mock()
+        self.assertIn("暂无报告", await self.card())
+        self.assertNotIn("已发送/待处理/永久失败目标", await self.details("text"))
+
+    async def test_scheduler_tick_without_a_successful_source_is_not_a_check(self):
+        tick = "2026-07-20T14:05:00Z"
+        self.plugin._scheduler.status.last_success_at = tick
+        self.plugin.config["source_market_api"] = False
+        self.store.save(
+            WatcherState(
+                last_run=RunReport(
+                    status="success", started_at=NOW, finished_at=tick
+                ).to_dict()
+            )
+        )
+        self.assertIn("最近成功检查 暂无记录", await self.card())
+        text = await self.details("text")
+        self.assertIn(f"检查调度上次成功：{tick}", text)
+        self.assertIn("最近成功检查：暂无记录", text)
+
+    async def test_qq_guild_and_dm_keep_local_file_or_fall_back_to_text(self):
+        self.event.get_platform_name = lambda: "qq_official"
+        path = self.store.path.with_name("status.jpg")
+        path.write_bytes(IMAGE)
+        for key in ("channel_id", "guild_id"):
+            with self.subTest(scene=key):
+                self.event.message_obj = SimpleNamespace(
+                    raw_message=SimpleNamespace(**{key: "987654321"})
+                )
+                self.event.send.reset_mock()
+                self.plugin.html_render.reset_mock()
+                self.plugin.html_render.return_value = IMAGE
+                await self.details()
+                self.event.send.assert_not_awaited()
+                self.plugin.html_render.reset_mock()
+                self.plugin.html_render.return_value = str(path)
+                await self.card(path)
+                self.assertTrue(path.exists())
+
+    async def test_qq_group_keeps_byte_images_and_current_session_renderer(self):
+        self.event.get_platform_name = lambda: "qq_official"
+        self.event.message_obj = SimpleNamespace(
+            raw_message=SimpleNamespace(group_openid="987654321")
+        )
+        await self.card()
+
+    async def test_renderer_uses_origin_and_never_retries_on_default_endpoint(self):
+        origins = []
+
+        async def render(template, data, return_url=True, options=None, umo=None):
+            origins.append(umo)
+            if umo:
+                raise TypeError("CANARY_ENDPOINT")
+            return IMAGE
+
+        self.plugin.html_render = render
+        await self.details()
+        self.assertEqual(origins, [DIAGNOSTIC_ORIGIN])
+        self.event.send.assert_not_awaited()
+
+    async def test_legacy_global_only_renderer_still_returns_a_card(self):
+        async def render(template, data, return_url=True, options=None):
+            return IMAGE if not return_url and options["full_page"] else None
+
+        self.plugin.html_render = render
+        self.assertEqual(await collect(self.plugin.status(self.event)), [])
+        self.event.send.assert_awaited_once()
+        self.assertEqual(self.event.send.await_args.args[0].chain, [IMAGE, COMMAND])
 
     async def test_failed_source_after_restart_keeps_previous_success_and_no_ids(self):
         self.plugin.config["source_github_discovery"] = True
