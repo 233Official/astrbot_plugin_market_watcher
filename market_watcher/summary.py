@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterator
+from os.path import commonprefix
 from urllib.parse import urlsplit
 
 from .models import ChangeEvent, ChangeKind, SourceKind
@@ -68,18 +69,39 @@ def render_summary(
         prefixes.append(prefix)
 
     counts = Counter(titles)
-    parts = [header]
     for index, event in enumerate(events):
         prefix = prefixes[index]
         title = titles[index]
         if counts[title] > 1:
             limit = share - len(prefix)
             identity = _safe_text(event.canonical_id, limit, keep_tail=True)
-            title = (
+            titles[index] = (
                 f"{title} ({identity})"
                 if len(title) + len(identity) + 3 <= limit
                 else identity
             )
+
+    # Show the differing middle of long IDs, not just their common ends.
+    # Number the page too if sanitization or this excerpt still collides.
+    for title, count in Counter(titles).items():
+        if count < 2:
+            continue
+        indexes = [i for i, value in enumerate(titles) if value == title]
+        ids = [events[i].canonical_id for i in indexes]
+        start = len(commonprefix(ids))
+        for i, identity in zip(indexes, ids, strict=True):
+            hint = _safe_text(identity[start : start + 16], 16)
+            limit = share - len(prefixes[i]) - len(hint) - 3
+            titles[i] = f"{_safe_text(identity, limit, keep_tail=True)} ({hint})"
+    number_items = len(set(titles)) != len(titles)
+    parts = [header]
+    for index, event in enumerate(events):
+        prefix = prefixes[index]
+        title = titles[index]
+        if number_items:
+            ordinal = f"{index + 1}. "
+            limit = share - len(prefix) - len(ordinal)
+            title = ordinal + _safe_text(title, limit, keep_tail=True)
         budget = available // (len(events) - index)
         heading = prefix + title
         parts.append(heading)

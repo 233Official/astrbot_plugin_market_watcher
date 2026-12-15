@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Protocol
 
@@ -254,9 +254,10 @@ async def deliver_pending(
                 # Pure text batch: no image window or interval constraints.
                 eligible.append(target_state)
                 continue
-            window = state.image_delivery_windows.setdefault(
-                target_state.target, ImageDeliveryWindow()
-            )
+            window = state.image_delivery_windows.get(target_state.target)
+            if window is None:
+                eligible.append(target_state)
+                continue
             now_dt = parse_utc(now)
             if not _window_allows(
                 window, now_dt, max_images_per_delivery, image_window_seconds
@@ -319,12 +320,21 @@ async def deliver_pending(
                 # A cancellation before another target starts must not consume
                 # that other target's quota.
                 if batch.card_payload is not None:
-                    _reserve_slot(
-                        state.image_delivery_windows[target_state.target],
-                        clock(),
-                        image_window_seconds,
-                    )
-                    await checkpoint(saver, state)
+                    target = target_state.target
+                    previous = state.image_delivery_windows.get(target)
+                    window = replace(previous) if previous else ImageDeliveryWindow()
+                    _reserve_slot(window, clock(), image_window_seconds)
+                    state.image_delivery_windows[target] = window
+                    try:
+                        await checkpoint(saver, state)
+                    except asyncio.CancelledError:
+                        # The reservation was committed, but send hasn't started.
+                        if previous is None:
+                            del state.image_delivery_windows[target]
+                        else:
+                            state.image_delivery_windows[target] = previous
+                        await checkpoint(saver, state)
+                        raise
                 target_state.last_attempt_at = clock()
                 try:
                     success, error_code = await notifier.send(

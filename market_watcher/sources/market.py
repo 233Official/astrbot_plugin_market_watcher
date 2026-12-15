@@ -85,7 +85,7 @@ class MarketFetcher:
         if (
             result.complete
             and snapshot
-            and _bulk_field_loss(snapshot.observations, result.observations)
+            and _bulk_field_loss(snapshot.observations, result.observations, payload)
         ):
             return _failure(
                 endpoint,
@@ -161,18 +161,39 @@ class MarketFetcher:
         )
 
 
+def _market_winners(rows) -> dict[str, SourceObservation]:
+    # Cloud empty values are authoritative, so merge selects the lowest slug
+    # for each canonical plugin, even when another alias has a non-empty field.
+    winners: dict[str, SourceObservation] = {}
+    for row in rows:
+        other = winners.get(row.canonical_id)
+        if other is None or row.source_record_id < other.source_record_id:
+            winners[row.canonical_id] = row
+    return winners
+
+
 def _bulk_field_loss(
-    previous: dict[str, SourceObservation], current: list[SourceObservation]
+    previous: dict[str, SourceObservation],
+    current: list[SourceObservation],
+    payload: dict[str, Any],
 ) -> bool:
-    """Compare overlapping Cloud records only; a missing row isn't a deletion."""
-    by_id = {item.canonical_id: item for item in previous.values()}
+    """Compare overlapping Cloud identities only; a missing row isn't a deletion."""
+    old_by_id = _market_winners(previous.values())
     matched = losses = 0
-    for item in current:
-        old = previous.get(item.source_record_id) or by_id.get(item.canonical_id)
+    for identity, item in _market_winners(current).items():
+        old = old_by_id.get(identity)
         if old is None:
-            continue
+            # Losing a repo can itself change the canonical ID to a slug.
+            old = previous.get(item.source_record_id)
+            if old is None or item.repo_url:
+                continue
         matched += 1
-        if any(getattr(old, key) and not getattr(item, key) for key in UPDATE_FIELDS):
+        missing_name = old.name != item.name and not sanitize_text(
+            _first(payload[item.source_record_id], "name", "plugin_name"), 256
+        )
+        if missing_name or any(
+            getattr(old, key) and not getattr(item, key) for key in UPDATE_FIELDS
+        ):
             losses += 1
     # Allow isolated clears. Bound the absolute blast radius on large catalogs.
     return losses >= 10 or (losses >= 2 and losses > matched * 0.05)

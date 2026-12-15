@@ -22,6 +22,7 @@ from market_watcher.sources.github_search import GitHubSearchFetcher
 from market_watcher.sources.market import MARKET_API_URL, MarketFetcher
 from market_watcher.state import JsonStateStore
 from market_watcher.subscriptions import update_subscription
+from tests.test_sources import fixture
 from tests.test_state import sample_state
 
 NOW = "2026-11-02T00:00:00Z"
@@ -210,6 +211,53 @@ class CloudMigrationTests(unittest.IsolatedAsyncioTestCase):
                 row["version"] = "2.0"
         self.assertEqual((await self.check(self.service())).updated, 15)
         self.assertEqual(self.http.calls, [MARKET_API_URL] * 5)
+
+    async def test_name_fallback_does_not_mask_bulk_loss(self):
+        self.http.payload = fixture("market_cloud_a.json")
+        await self.check(self.service())
+        baseline = self.store.load()
+        for slug, item in self.http.payload.items():
+            if slug != "$meta":
+                del item["name"]
+        report = await self.check(self.service())
+        self.assertEqual((report.sources_failed, report.updated), (1, 0))
+        self.assertEqual(self.store.load().plugins, baseline.plugins)
+        self.http.payload = fixture("market_cloud_a.json")
+        self.assertEqual((await self.check(self.service())).updated, 0)
+
+    async def test_aliases_count_once_and_only_winning_fields_matter(self):
+        payload = fixture("market_cloud_a.json")
+        payload["other"] = deepcopy(payload["demo"])
+        self.http.payload = payload
+        await self.check(self.service())
+        # The losing alias cannot turn a clear on another plugin into bulk loss.
+        del payload["other"]["version"]
+        del payload["second"]["version"]
+        self.assertEqual((await self.check(self.service())).updated, 1)
+        payload["other"]["version"] = "1.2.0"
+        await self.check(self.service())
+        del payload["demo"]["version"]
+        del payload["other"]["version"]
+        report = await self.check(self.service())
+        self.assertEqual((report.status, report.updated), ("success", 1))
+
+    async def test_first_cloud_baseline_survives_primary_loss(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                self.store.path.unlink(missing_ok=True)
+                self.store.backup_path.unlink(missing_ok=True)
+                if legacy:
+                    self.seed_legacy()
+                self.http.payload = catalog()
+                service = self.service()
+                await service.prepare_migration()
+                if legacy:
+                    await service.resolve_legacy_outbox("discard")
+                self.assertEqual((await self.check(service)).updated, 0)
+                self.store.path.write_text("{broken", encoding="utf-8")
+                self.http.payload = catalog("2.0")
+                report = await self.check(self.service())
+                self.assertEqual((report.discovered, report.updated), (0, 1))
 
     async def test_persisted_upgrade_holds_payloads_and_rebases_once(self):
         for version in (1, 2):

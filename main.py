@@ -157,8 +157,12 @@ class MarketWatcherPlugin(Star):
             ),
             ai_intro=self._ai_intro,
             observer=self._observe_run,
+            wake_drain=self._wake_drain,
         )
-        migration = await self._service.prepare_migration()
+        service = self._service
+        migration = await service.prepare_migration()
+        if service.stopping:
+            return
         if migration["quarantined_batches"] > 0:
             logger.warning(
                 "[MarketWatcher] 旧生产队列已隔离保留，不会自动重放；"
@@ -190,18 +194,25 @@ class MarketWatcherPlugin(Star):
         )
 
     async def terminate(self) -> None:
-        # Stop the drain scheduler first so no new outbox work can be started,
-        # then the check scheduler, and finally the shared service resources.
+        service = self._service
+        if service is not None:
+            service.stopping = True
+        self._service = None
+        self._store = None
         if self._drain_scheduler is not None:
             await self._drain_scheduler.stop()
             self._drain_scheduler = None
         if self._scheduler is not None:
             await self._scheduler.stop()
             self._scheduler = None
+        if service is not None:
+            # Manual commands aren't owned by either scheduler. Their writes
+            # must finish before another instance can reuse the data directory.
+            async with service.lock:
+                pass
         if self._http is not None:
             await self._http.close()
             self._http = None
-        self._service = None
         self._notifier = None
         self._ai_intro = None
         self._ai_client = None
@@ -419,7 +430,6 @@ class MarketWatcherPlugin(Star):
         except (StateError, OSError, ValueError):
             yield event.plain_result("旧队列处置失败，未确认成功；请检查状态文件。")
             return
-        self._wake_drain()
         outcome = "恢复投递" if action == "release" else "丢弃未发送投递"
         yield event.plain_result(
             f"已明确选择{outcome}，仅处理隔离批次并保留已发送状态。\n"
@@ -446,7 +456,6 @@ class MarketWatcherPlugin(Star):
             max_images_per_delivery=runtime.max_images_per_delivery,
             image_send_interval_seconds=runtime.image_send_interval_seconds,
         )
-        self._wake_drain()
         yield event.plain_result(report.to_chinese())
 
     @marketwatch.command("test-push")
@@ -501,7 +510,6 @@ class MarketWatcherPlugin(Star):
                 "出站箱诊断准备失败（错误类别：outbox_diagnostic_state_error）。"
             )
             return
-        self._wake_drain()
         yield event.plain_result(
             "出站箱跨重启诊断已准备并进入长期 hold；"
             "必须显式执行 deliver 或 cleanup。\n"
@@ -546,7 +554,6 @@ class MarketWatcherPlugin(Star):
                 "出站箱诊断投递失败（错误类别：outbox_diagnostic_state_error）。"
             )
             return
-        self._wake_drain()
         yield event.plain_result(
             "已解除诊断 hold 并调用生产 outbox 投递链路；"
             "其他已到期真实 pending 也可能同时处理。\n"
@@ -569,7 +576,6 @@ class MarketWatcherPlugin(Star):
                 "出站箱诊断清理失败（错误类别：outbox_diagnostic_state_error）。"
             )
             return
-        self._wake_drain()
         yield event.plain_result(
             f"出站箱诊断记录已清理。\n{_format_outbox_diagnostic_counts(counts)}"
         )
@@ -670,22 +676,20 @@ class MarketWatcherPlugin(Star):
     async def _change_subscription(
         self, event: AstrMessageEvent, *, subscribe: bool
     ) -> str:
-        if self._store is None:
-            raise StateError("store is not initialized")
-        if self._service is None:
-            return update_subscription(self._store, event, subscribe=subscribe)
-        async with self._service.lock:
-            return update_subscription(self._store, event, subscribe=subscribe)
+        service = self._service
+        if service is None:
+            raise StateError("service is not initialized")
+        async with service.operation():
+            return update_subscription(service.store, event, subscribe=subscribe)
 
     async def _subscription_snapshot(
         self, event: AstrMessageEvent
     ) -> tuple[int, bool | None]:
-        if self._store is None:
-            raise StateError("store is not initialized")
-        if self._service is None:
-            return subscription_status(self._store, event)
-        async with self._service.lock:
-            return subscription_status(self._store, event)
+        service = self._service
+        if service is None:
+            raise StateError("service is not initialized")
+        async with service.operation():
+            return subscription_status(service.store, event)
 
     def _enabled_sources(self) -> set[SourceKind]:
         mapping = {
@@ -718,7 +722,6 @@ class MarketWatcherPlugin(Star):
             max_images_per_delivery=runtime.max_images_per_delivery,
             image_send_interval_seconds=runtime.image_send_interval_seconds,
         )
-        self._wake_drain()
         return report
 
     def _runtime(self) -> RuntimeConfig:

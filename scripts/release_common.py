@@ -201,7 +201,11 @@ def _install_astrbot_stubs() -> None:
     setattr(
         api,
         "logger",
-        SimpleNamespace(info=lambda *args: None, error=lambda *args: None),
+        SimpleNamespace(
+            info=lambda *args: None,
+            warning=lambda *args: None,
+            error=lambda *args: None,
+        ),
     )
     setattr(event, "AstrMessageEvent", object)
     setattr(

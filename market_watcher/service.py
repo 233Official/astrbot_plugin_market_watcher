@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from typing import Any, Protocol
 
@@ -78,6 +79,7 @@ class MarketWatcherService:
         clock=utc_now,
         monotonic=time.monotonic,
         observer=None,
+        wake_drain=None,
     ) -> None:
         self.store = store
         self.fetchers = fetchers
@@ -89,24 +91,39 @@ class MarketWatcherService:
         self.monotonic = monotonic
         self.observer = observer or (lambda payload: None)
         self.lock = asyncio.Lock()
+        self.stopping = False
+        self._wake_drain = wake_drain
         self.last_report: RunReport | None = None
+
+    @asynccontextmanager
+    async def operation(self, *, changes_queue: bool = False):
+        async with self.lock:
+            # Recheck after acquisition: shutdown can overtake queued commands.
+            if self.stopping:
+                raise StateError("service is stopping")
+            try:
+                yield
+            finally:
+                # A cancelled or failed checkpoint may already have replaced state.
+                if changes_queue and not self.stopping and self._wake_drain:
+                    self._wake_drain()
 
     async def prepare_migration(self) -> dict[str, Any]:
         """Checkpoint schema migration before any background delivery starts."""
-        async with self.lock:
+        async with self.operation():
             state = await asyncio.to_thread(self.store.load)
             await checkpoint(self.store, state)
             return _migration_status(state)
 
     async def migration_status(self) -> dict[str, Any]:
-        async with self.lock:
+        async with self.operation():
             return _migration_status(self.store.load())
 
     async def resolve_legacy_outbox(self, action: str) -> dict[str, Any]:
         """Resolve only quarantined legacy work, without resetting retry state."""
         if action not in {"release", "discard"}:
             raise ValueError("expected release or discard")
-        async with self.lock:
+        async with self.operation(changes_queue=True):
             state = await asyncio.to_thread(self.store.load)
             affected = len(state.legacy_outbox_ids)
             if action == "discard":
@@ -129,7 +146,7 @@ class MarketWatcherService:
             raise ValueError("invalid diagnostic target")
         normalized_target = clean_targets[0]
         batch_id = _diagnostic_batch_id(normalized_target)
-        async with self.lock:
+        async with self.operation(changes_queue=True):
             state = await asyncio.to_thread(self.store.load)
             if batch_id not in state.outbox:
                 state.outbox[batch_id] = DeliveryBatch(
@@ -151,7 +168,7 @@ class MarketWatcherService:
             return _diagnostic_counts(state)
 
     async def outbox_diagnostic_status(self) -> dict[str, int]:
-        async with self.lock:
+        async with self.operation():
             return _diagnostic_counts(self.store.load())
 
     async def _deliver(
@@ -179,7 +196,7 @@ class MarketWatcherService:
         background drain can never mutate state concurrently.  The returned
         stats contain no target identifiers.
         """
-        async with self.lock:
+        async with self.operation():
             state = await asyncio.to_thread(self.store.load)
             if compact_terminal_batches(state).changed or state.market_baseline_pending:
                 await checkpoint(self.store, state)
@@ -212,7 +229,7 @@ class MarketWatcherService:
         image_send_interval_seconds: int = 2,
     ) -> str | None:
         """Return the earliest UTC time outbox work can proceed (or None)."""
-        async with self.lock:
+        async with self.operation():
             state = await asyncio.to_thread(self.store.load)
             return next_outbox_due_at(
                 state,
@@ -227,7 +244,7 @@ class MarketWatcherService:
         max_images_per_delivery: int = 2,
         image_send_interval_seconds: int = 2,
     ) -> dict[str, int]:
-        async with self.lock:
+        async with self.operation(changes_queue=True):
             state = await asyncio.to_thread(self.store.load)
             released = 0
             for batch_id, batch in state.outbox.items():
@@ -251,7 +268,7 @@ class MarketWatcherService:
             return result
 
     async def cleanup_outbox_diagnostic(self) -> dict[str, int]:
-        async with self.lock:
+        async with self.operation(changes_queue=True):
             state = await asyncio.to_thread(self.store.load)
             diagnostic_ids = [
                 batch_id
@@ -280,7 +297,7 @@ class MarketWatcherService:
         max_images_per_delivery: int = 2,
         image_send_interval_seconds: int = 2,
     ) -> RunReport:
-        if self.lock.locked():
+        if self.stopping or self.lock.locked():
             report = RunReport(
                 status="busy",
                 started_at=self.clock(),
@@ -289,9 +306,8 @@ class MarketWatcherService:
             )
             report.run_id = _run_id(report.started_at)
             return report
-        await self.lock.acquire()
-        overall_started = self.monotonic()
-        try:
+        async with self.operation(changes_queue=True):
+            overall_started = self.monotonic()
             report = await self._run(
                 enabled_sources,
                 push_targets,
@@ -310,8 +326,6 @@ class MarketWatcherService:
                 self._record_phase(report, "overall", overall_started)
             self.last_report = report
             return report
-        finally:
-            self.lock.release()
 
     async def _run(
         self,
@@ -375,7 +389,9 @@ class MarketWatcherService:
         if report.invalid_targets:
             report.target_error_code = "invalid_push_targets"
 
-        events = await self._collect(state, report, enabled_sources, include_star_count)
+        events, established_baseline = await self._collect(
+            state, report, enabled_sources, include_star_count
+        )
         report.discovered = sum(event.kind.value == "discovered" for event in events)
         report.updated = sum(event.kind.value == "updated" for event in events)
         intro = None
@@ -428,7 +444,9 @@ class MarketWatcherService:
             report.github_requests_used = self.github_gateway.used
             report.github_requests_remaining = self.github_gateway.remaining
             report.github_error_code = state.github.rate_limit.error_code
-        if state.outbox:
+        # The final save rotates this checkpoint into .bak. Recovery must not
+        # silently re-baseline the next real change after a successful first run.
+        if state.outbox or established_baseline:
             state.last_run = report.to_dict()
             try:
                 save_started = self.monotonic()
@@ -518,7 +536,7 @@ class MarketWatcherService:
         report: RunReport,
         enabled: set[SourceKind],
         include_star_count: bool,
-    ) -> list[ChangeEvent]:
+    ) -> tuple[list[ChangeEvent], bool]:
         baselines: set[SourceKind] = set()
         rebased: set[str] = set()
         previous = state.plugins
@@ -572,7 +590,7 @@ class MarketWatcherService:
                         state, state.plugins, include_star_count=include_star_count
                     )
                 self._record_phase(report, "github", started, state=state)
-        return events
+        return events, bool(baselines)
 
     def _record_phase(
         self,

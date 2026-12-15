@@ -90,6 +90,22 @@ class SummaryDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(targets["rejected"].status, DeliveryStatus.FAILED)
                 self.assertIsNotNone(targets["rejected"].next_retry_at)
 
+    def test_long_repo_names_differing_only_in_the_middle_stay_identifiable(self):
+        events = [make_event(index, ChangeKind.UPDATED) for index in range(50)]
+        for index, event in enumerate(events):
+            event.current.display_name = "相同标题"
+            event.canonical_id = (
+                "github:demo/astrbot-plugin-" + "a" * 30 + f"{index:02}-" + "z" * 43
+            )
+            event.current.canonical_id = event.canonical_id
+        text = render_summary(events, 1, 1)
+        headings = [line for line in text.splitlines() if line.startswith("- ")]
+        self.assertLessEqual(len(text), MAX_MESSAGE_LENGTH)
+        self.assertEqual(len(set(headings)), 50)
+        for index, heading in enumerate(headings):
+            self.assertIn("github:demo/", heading)
+            self.assertIn(f"{index:02}-", heading)
+
     def test_max_text_batch_disambiguates_shared_titles_and_sanitizes_ids(self):
         events = [make_event(index) for index in range(50)]
         for index, event in enumerate(events):
