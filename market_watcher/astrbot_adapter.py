@@ -125,6 +125,37 @@ def load_image_component():
     return Image
 
 
+async def send_status_card(
+    event,
+    renderer: Callable,
+    request: tuple[str, dict[str, object], dict[str, object]],
+    *,
+    timeout: int,
+    caption: str,
+) -> bool:
+    """Reply to the triggering event without touching the outbox notifier."""
+    template, data, options = request
+    try:
+        image = await asyncio.wait_for(
+            renderer(template, data, return_url=False, options=options),
+            timeout=timeout,
+        )
+        if isinstance(image, str) and os.path.isfile(image):
+            image = await asyncio.to_thread(_read_file_safe, image)
+        if not isinstance(image, bytes) or not _classify_image(image):
+            return False
+        component = load_image_component().fromBytes(image)
+        result = event.chain_result([component]).message(caption).use_markdown(False)
+        # Yielding an image defers sending until after the handler unwinds.
+        # AstrMessageEvent.send returns None on success and raises on failure.
+        return await event.send(result) is not False
+    except Exception as exc:
+        _safe_logger().info(
+            "[MarketWatcher] status card fallback error_type=%s", type(exc).__name__
+        )
+        return False
+
+
 class AstrBotNotifier:
     def __init__(
         self,

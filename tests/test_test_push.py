@@ -97,9 +97,31 @@ class Event:
         return text
 
 
+class StatusEvent(Event):
+    def __init__(self):
+        super().__init__(private=True)
+        self.send = AsyncMock(return_value=None)
+
+    def chain_result(self, chain):
+        return MessageChain(chain=chain)
+
+    def plain_result(self, text):
+        return MessageChain().message(text)
+
+
 class MessageChain:
     def __init__(self, *, chain=None):
         self.chain = chain or []
+        self.use_t2i_ = None
+        self.use_markdown_ = None
+
+    def use_t2i(self, value):
+        self.use_t2i_ = value
+        return self
+
+    def use_markdown(self, value):
+        self.use_markdown_ = value
+        return self
 
     def message(self, text):
         self.chain.append(text)
@@ -231,10 +253,10 @@ class TestPushCommandTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         filters.permissions[handler], filters.PermissionType.ADMIN
                     )
-                self.assertEqual(
-                    [p.kind for p in inspect.signature(handler).parameters.values()],
-                    [inspect.Parameter.POSITIONAL_OR_KEYWORD] * 2,
-                )
+                signature = inspect.signature(handler)
+                signature.bind(object(), Event())
+                if name == "status":
+                    signature.bind(object(), Event(), mode="text")
 
     async def test_private_and_uninitialized_commands_do_not_send(self):
         self.assertEqual(await self.push(), ["市场观察器尚未完成初始化。"])
@@ -333,7 +355,8 @@ class TestPushCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_collection_still_drains_and_reports_safe_counts(self):
         batch = await self.start_production()
         self.assertIsNone(self.plugin._scheduler.task)
-        (status,) = await collect(self.plugin.status(Event()))
+        (result,) = await collect(self.plugin.status(StatusEvent(), "text"))
+        (status,) = result.chain
         self.assertIn("自动检查调度：disabled", status)
         self.assertIn("待投递目标：2", status)
         self.assertIn("永久失败目标：1", status)
@@ -343,7 +366,8 @@ class TestPushCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(batch.message, status)
         self.assertNotIn("插件 7", status)
         await self.finish_production()
-        (status,) = await collect(self.plugin.status(Event()))
+        (result,) = await collect(self.plugin.status(StatusEvent(), "text"))
+        (status,) = result.chain
         self.assertIn("待投递目标：0", status)
         self.assertIn("永久失败目标：0", status)
         self.assertIn("已压缩生产批次累计耗尽：5", status)

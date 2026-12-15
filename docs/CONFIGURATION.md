@@ -134,7 +134,7 @@ schema v1/v2 升级到 v3 后，旧市场首次成功完整 Cloud 结果静默�
 ### `enable_image_card`
 
 - 默认 `true`。
-- 开启后优先尝试将变化摘要渲染为 HTML 图片卡片再推送；渲染异常、超时或返回空/非法结果时，立即回退纯文本发送。
+- 开启后，变化摘要和 `marketwatch status` 优先使用 HTML 图片卡片；渲染不可用、超时或图片发送失败时回退纯文本。`marketwatch status text` 始终返回完整纯文本。
 - 关闭时维持纯文本行为，`max_items_per_push` 恢复原有控制。
 - 非布尔值按 `true` 回退。
 
@@ -183,5 +183,5 @@ schema v1/v2 升级到 v3 后，旧市场首次成功完整 Cloud 结果静默�
 - 保持 `github_token` 为空，除非匿名额度确实不足。
 - 不在公开材料中展示完整 `push_targets`、Provider ID 或状态文件。
 - 不手工拼接或传播包含真实会话标识的 UMO 示例。
-- 修改数据源和轮询间隔后观察 `marketwatch status`，确认失败来源与预算符合预期。
+- 修改数据源和轮询间隔后查看 `marketwatch status text`，确认失败来源与预算符合预期。
 - AI 不是事实判断的唯一来源；关闭 AI 不影响核心检测与推送。

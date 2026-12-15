@@ -46,6 +46,7 @@ class PackageFileSelectionTests(unittest.TestCase):
         self.assertGreater(len(py_files), 5)
         self.assertIn("market_watcher/astrbot_adapter.py", files)
         self.assertIn("market_watcher/card_renderer.py", files)
+        self.assertIn("market_watcher/status_card.py", files)
         self.assertIn("market_watcher/__init__.py", files)
 
     def test_only_current_references_in_docs(self) -> None:

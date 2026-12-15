@@ -47,14 +47,14 @@ https://github.com/233Official/astrbot_plugin_market_watcher
 /marketwatch status
 ```
 
-这些操作需要 AstrBot 管理员权限，且订阅与推送测试只能在群聊中使用。
+所有用户都能查看状态。其余三项操作需要 AstrBot 管理员权限，且订阅与推送测试只能在群聊中使用。
 
 ### 4. 可观察结果
 
 - `subscribe` 回复当前群已订阅。
 - `test-push` 在当前群产生一条主动推送测试消息；图片卡片启用时报告实际发送模式（`image` / `text_fallback` / `text`）。
 - 首次成功 `check` 为各来源建立静默基线，并返回中文运行摘要；没有历史插件批量推送是预期行为。
-- `status` 显示来源、调度器、目标、待投递项和最后运行报告。
+- `status` 默认显示自动检查、最近成功时间、来源和当前队列。复制随图命令 `/marketwatch status text` 可查看完整诊断；关闭图片或图片失败时直接返回文本。
 
 ---
 
@@ -77,7 +77,8 @@ QQ 官方群主动推送需要群内允许机器人主动发言。以上结果�
 
 | 场景 | 命令 | 权限 | 结果 |
 | --- | --- | --- | --- |
-| 查看状态 | `/marketwatch status` | 所有用户 | 返回本地状态与最后运行报告 |
+| 查看状态 | `/marketwatch status` | 所有用户 | 查看状态概览，区分当前待投递和上次检查时的数量 |
+| 复制诊断 | `/marketwatch status text` | 所有用户 | 只返回完整纯文本，不生成图片 |
 | 立即检查 | `/marketwatch check` | AstrBot 管理员 | 采集来源、检测变化并处理目标推送 |
 | 订阅当前群 | `/marketwatch subscribe` | AstrBot 管理员；仅群聊 | 持久化当前会话 UMO |
 | 取消当前群 | `/marketwatch unsubscribe` | AstrBot 管理员；仅群聊 | 幂等移除当前群订阅 |
@@ -98,7 +99,7 @@ QQ 官方群主动推送需要群内允许机器人主动发言。以上结果�
 | `include_star_count` | `true` | 开启时额外消耗 GitHub 请求预算；关闭可降低预算使用 |
 | `enable_ai_summary` | `false` | 仅增加短导语，失败不阻塞事实推送 |
 | `llm_provider_id` | `""` | 留空时按手动或自动检查场景解析默认 Provider |
-| `enable_image_card` | `true` | 开启后变化摘要优先渲染为图片卡片再推送；渲染失败自动降级纯文本 |
+| `enable_image_card` | `true` | 变化摘要和状态概览优先用图片，图片失败时回退纯文本 |
 | `image_render_timeout_seconds` | `8` | 单次图片渲染超时上限，范围 3–20 秒 |
 
 全部配置、边界、默认回退和来源开关见[配置参考](./docs/CONFIGURATION.md)。

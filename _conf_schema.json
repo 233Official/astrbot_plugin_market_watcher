@@ -77,7 +77,7 @@
     "description": "启用图片卡片（T2I）",
     "type": "bool",
     "default": true,
-    "hint": "开启后尝试将变化摘要渲染为图片卡片再推送；渲染失败自动回退纯文本。关闭时仅发送纯文本。"
+    "hint": "变化摘要和状态概览优先使用图片，失败时回退纯文本。关闭后仅发送纯文本；marketwatch status text 始终返回文本。"
   },
   "image_render_timeout_seconds": {
     "description": "图片渲染超时（秒）",

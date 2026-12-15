@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from market_watcher.astrbot_adapter import AstrBotAiClient, AstrBotNotifier
 
@@ -32,6 +32,58 @@ class AstrBotContractIntegrationTests(unittest.TestCase):
         self.assertTrue(callable(self.StarTools.get_data_dir))
         context_type = importlib.import_module("astrbot.api.star").Context
         self.assertTrue(callable(context_type.get_current_chat_provider_id))
+
+    def test_status_registration_and_reply_contract(self) -> None:
+        import asyncio
+
+        from astrbot.api.event import AstrMessageEvent
+        from astrbot.api.message_components import Image, Plain
+        from astrbot.core.star.filter.command import CommandFilter
+        from astrbot.core.star.star_handler import star_handlers_registry
+
+        from tests.test_status_card import COMMAND, IMAGE
+
+        handlers = star_handlers_registry.get_handlers_by_module_name(
+            self.main.__name__
+        )
+        (status,) = [h for h in handlers if h.handler_name == "status"]
+        (command,) = status.event_filters
+        self.assertIsInstance(command, CommandFilter)
+
+        async def exercise():
+            with tempfile.TemporaryDirectory() as directory:
+                plugin = self.main.MarketWatcherPlugin(SimpleNamespace(), {})
+                plugin._store = self.main.JsonStateStore(Path(directory) / "state.json")
+                plugin.html_render = AsyncMock(return_value=IMAGE)
+                event = object.__new__(AstrMessageEvent)
+                event.is_at_or_wake_command = True
+                event.send = AsyncMock(return_value=None)
+
+                async def invoke(message):
+                    event.message_str = message
+                    event._extras = {}
+                    self.assertTrue(command.filter(event, {}))
+                    params = event.get_extra("parsed_params")
+                    return [r async for r in status.handler(plugin, event, **params)]
+
+                self.assertEqual(await invoke("marketwatch status"), [])
+                event.send.assert_awaited_once()
+                (chain,) = event.send.await_args.args
+                image, caption = chain.chain
+                self.assertIsInstance(image, Image)
+                self.assertTrue(image.file.startswith("base64://"))
+                self.assertIsInstance(caption, Plain)
+                self.assertEqual(caption.text, COMMAND)
+                (details,) = await invoke(caption.text.removeprefix("/"))
+                self.assertIs(details.use_t2i_, False)
+                self.assertIs(details.use_markdown_, False)
+                self.assertIn("当前队列", details.get_plain_text())
+                plugin.html_render.assert_awaited_once()
+                event.send.side_effect = RuntimeError("offline")
+                (fallback,) = await invoke("marketwatch status")
+                self.assertEqual(fallback.get_plain_text(), details.get_plain_text())
+
+        asyncio.run(exercise())
 
     def test_plugin_construct_initialize_and_terminate(self) -> None:
         class Context:

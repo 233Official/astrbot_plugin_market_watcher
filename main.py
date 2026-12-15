@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
@@ -8,7 +9,11 @@ from astrbot.api.star import Context, Star, StarTools, register
 
 if __package__:
     from .market_watcher.ai import AI_DIAGNOSTIC_FACTS, AiIntroService
-    from .market_watcher.astrbot_adapter import AstrBotAiClient, AstrBotNotifier
+    from .market_watcher.astrbot_adapter import (
+        AstrBotAiClient,
+        AstrBotNotifier,
+        send_status_card,
+    )
     from .market_watcher.astrbot_handler_compat import normalize_plugin_handler_bindings
     from .market_watcher.config import RuntimeConfig, parse_runtime_config
     from .market_watcher.github import GitHubGateway, GitHubMetadataService
@@ -45,12 +50,19 @@ if __package__:
         collect_state_diagnostics,
         format_source_states,
         format_status,
+        latest_success,
+        stored_status_report,
         unavailable_state_diagnostics,
     )
+    from .market_watcher.status_card import DETAIL_COMMAND, build_status_request
     from .market_watcher.subscriptions import subscription_status, update_subscription
 else:
     from market_watcher.ai import AI_DIAGNOSTIC_FACTS, AiIntroService
-    from market_watcher.astrbot_adapter import AstrBotAiClient, AstrBotNotifier
+    from market_watcher.astrbot_adapter import (
+        AstrBotAiClient,
+        AstrBotNotifier,
+        send_status_card,
+    )
     from market_watcher.astrbot_handler_compat import normalize_plugin_handler_bindings
     from market_watcher.config import RuntimeConfig, parse_runtime_config
     from market_watcher.github import GitHubGateway, GitHubMetadataService
@@ -87,8 +99,11 @@ else:
         collect_state_diagnostics,
         format_source_states,
         format_status,
+        latest_success,
+        stored_status_report,
         unavailable_state_diagnostics,
     )
+    from market_watcher.status_card import DETAIL_COMMAND, build_status_request
     from market_watcher.subscriptions import subscription_status, update_subscription
 
 
@@ -257,15 +272,19 @@ class MarketWatcherPlugin(Star):
         """AstrBot 插件市场观察器命令组。"""
 
     @marketwatch.command("status")
-    async def status(self, event: AstrMessageEvent):
-        if self._store is None:
+    async def status(self, event: AstrMessageEvent, mode: str = ""):
+        """查看状态概览；追加 text 获取完整纯文本诊断。"""
+        store = self._store
+        if store is None:
             yield event.plain_result("市场观察器尚未完成初始化。")
             return
+        if mode not in {"", "text"}:
+            yield event.plain_result(f"查看完整诊断：{DETAIL_COMMAND}").use_t2i(False)
+            return
         runtime = self._runtime()
-        state_diagnostics = unavailable_state_diagnostics(self._store.path)
+        enabled_sources = self._enabled_sources()
         try:
-            state = self._store.load()
-            state_diagnostics = collect_state_diagnostics(state, self._store.path)
+            state = await asyncio.to_thread(store.load)
             health = "正常"
             schema_version = str(state.schema_version)
             plugin_count = len(state.plugins)
@@ -287,7 +306,7 @@ class MarketWatcherPlugin(Star):
                 )
                 or "无"
             )
-            source_states = format_source_states(state.sources)
+            sources = state.sources
             github_remaining = state.github.rate_limit.remaining
             github_reset = state.github.rate_limit.reset_at or "未知"
             github_cache_count = len(state.github.repos)
@@ -297,15 +316,14 @@ class MarketWatcherPlugin(Star):
                 runtime.push_targets, state.subscriptions
             )
             stored_report = state.last_run
-        except (StateError, ValueError) as exc:
+        except (StateError, ValueError, OSError) as exc:
+            state = None
             health = type(exc).__name__
             schema_version = "不可用"
             plugin_count = 0
-            pending = 0
-            exhausted = 0
-            throttled = 0
+            pending = exhausted = throttled = None
             next_drain = "不可用"
-            source_states = "不可用"
+            sources = {}
             github_remaining = None
             github_reset = "未知"
             github_cache_count = 0
@@ -314,12 +332,8 @@ class MarketWatcherPlugin(Star):
             effective_targets = []
             stored_report = {}
         last = self._service.last_report if self._service else None
-        if last is None and stored_report:
-            try:
-                last = RunReport(**stored_report)
-            except TypeError:
-                last = None
-        last_text = last.to_chinese() if last else "暂无运行报告"
+        if last is None:
+            last = stored_status_report(stored_report)
         scheduler = self._scheduler.status if self._scheduler else None
         scheduler_text = (
             "disabled"
@@ -330,6 +344,36 @@ class MarketWatcherPlugin(Star):
             and not self._scheduler.task.done()
             else "stopped"
         )
+        scheduler_success = scheduler.last_success_at if scheduler else None
+        last_success = latest_success(scheduler_success, last, sources, enabled_sources)
+        renderer = getattr(self, "html_render", None)
+        if not mode and state and runtime.enable_image_card and callable(renderer):
+            request = build_status_request(
+                scheduler_state=scheduler_text,
+                last_success=last_success,
+                enabled_sources=enabled_sources,
+                sources=sources,
+                pending=pending,
+                throttled=throttled,
+                exhausted=exhausted,
+                previous_pending=last.targets_pending if last else None,
+            )
+            if await send_status_card(
+                event,
+                renderer,
+                request,
+                timeout=runtime.image_render_timeout_seconds,
+                caption=DETAIL_COMMAND,
+            ):
+                return
+
+        # The card never needs the costly per-field JSON sizes or the full report.
+        state_diagnostics = (
+            await asyncio.to_thread(collect_state_diagnostics, state, store.path)
+            if state
+            else unavailable_state_diagnostics(store.path)
+        )
+        last_text = last.to_chinese() if last else "暂无运行报告"
         scheduler_error = (
             scheduler.last_error_code
             if scheduler and scheduler.last_error_code
@@ -353,13 +397,14 @@ class MarketWatcherPlugin(Star):
         github_remaining_text = (
             str(github_remaining) if github_remaining is not None else "未知"
         )
-        yield event.plain_result(
+        result = event.plain_result(
             format_status(
                 runtime=runtime,
-                enabled_sources=self._enabled_sources(),
+                enabled_sources=enabled_sources,
                 scheduler_state=scheduler_text,
                 scheduler_last_attempt=scheduler.last_attempt_at if scheduler else None,
-                scheduler_last_success=scheduler.last_success_at if scheduler else None,
+                scheduler_last_success=scheduler_success,
+                last_success=last_success,
                 scheduler_error=scheduler_error,
                 drain_scheduler_state=drain_scheduler_text,
                 drain_last_attempt=(
@@ -373,7 +418,7 @@ class MarketWatcherPlugin(Star):
                 health=health,
                 schema_version=schema_version,
                 plugin_count=plugin_count,
-                source_states=source_states,
+                source_states=format_source_states(sources) if state else "不可用",
                 github_remaining=github_remaining_text,
                 github_reset=github_reset,
                 github_cache_count=github_cache_count,
@@ -389,6 +434,7 @@ class MarketWatcherPlugin(Star):
                 state_diagnostics=state_diagnostics,
             )
         )
+        yield result.use_t2i(False).use_markdown(False)
 
     @marketwatch.command("migration")
     @filter.permission_type(filter.PermissionType.ADMIN)

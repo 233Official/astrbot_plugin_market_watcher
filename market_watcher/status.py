@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .config import RuntimeConfig
-from .models import DeliveryStatus, SourceKind, SourceState, WatcherState
+from .models import DeliveryStatus, RunReport, SourceKind, SourceState, WatcherState
+from .outbox import parse_utc
 
 _STATE_BYTE_FIELDS = (
     "sources",
@@ -109,6 +111,71 @@ def unavailable_state_diagnostics(state_path: Path | None = None) -> StateDiagno
     )
 
 
+def _timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return parse_utc(value).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def latest_success(
+    scheduler_success: str | None,
+    report: RunReport | None,
+    sources: dict[str, SourceState],
+    enabled_sources: set[SourceKind],
+) -> str:
+    """Include partial success, as the scheduler does, and survive restarts."""
+    times = [_timestamp(scheduler_success)]
+    if report and report.status in {"success", "partial"} and report.sources_succeeded:
+        times.append(_timestamp(report.finished_at))
+    times.extend(
+        _timestamp(source.last_success_at)
+        for key, source in sources.items()
+        if key in enabled_sources
+    )
+    latest = max((value for value in times if value is not None), default=None)
+    return latest.strftime("%Y-%m-%d %H:%M UTC") if latest else "暂无记录"
+
+
+def _status_code(value: object) -> str:
+    # Status is public. Unlike internal logs, don't admit UMO separators or IDs.
+    if value is None:
+        return "none"
+    if isinstance(value, str) and re.fullmatch(r"[a-z][a-z_]{0,63}", value):
+        return value
+    return "invalid"
+
+
+def stored_status_report(data: dict[str, Any]) -> RunReport | None:
+    """last_run is an untyped JSON object, not a validated RunReport."""
+    if not data:
+        return None
+    try:
+        report = RunReport(**data)
+    except TypeError:
+        return None
+    if not isinstance(report.phase_durations_ms, dict):
+        return None
+    for key, value in data.items():
+        if key in {"started_at", "finished_at", "run_id", "busy"}:
+            continue
+        if key == "phase_durations_ms":
+            continue
+        if key in {"status", "ai_status"} or key.endswith("error_code"):
+            if _status_code(value) == "invalid":
+                return None
+        elif value is not None and (type(value) is not int or value < 0):
+            return None
+    if any(
+        _status_code(phase) == "invalid" or type(duration) is not int
+        for phase, duration in report.phase_durations_ms.items()
+    ):
+        return None
+    return report
+
+
 def format_source_states(sources: dict[str, SourceState]) -> str:
     """Render per-source status using only controlled state fields."""
     entries: list[str] = []
@@ -116,11 +183,12 @@ def format_source_states(sources: dict[str, SourceState]) -> str:
         source_key = _source_key(key)
         if source_key is None:
             continue
+        success = source.last_success_at
         entries.append(
             f"{source_key}:complete={'yes' if source.complete else 'no'},"
             f"failed={'no' if source.complete else 'yes'},"
-            f"error_code={_safe_error_code(source.error_code)},"
-            f"last_success_at={source.last_success_at or 'none'},"
+            f"error_code={_status_code(source.error_code)},"
+            f"last_success_at={success if _timestamp(success) else 'none'},"
             f"observations={len(source.observations)},"
             f"snapshots={len(source.snapshots)}"
         )
@@ -207,11 +275,12 @@ def format_status(
     configured_target_count: int,
     subscription_count: int,
     effective_target_count: int,
-    pending: int,
-    exhausted: int,
-    throttled: int,
+    pending: int | None,
+    exhausted: int | None,
+    throttled: int | None,
     next_drain: str,
     last_text: str,
+    last_success: str = "暂无记录",
     plugin_version: str = "unknown",
     state_diagnostics: StateDiagnostics | None = None,
 ) -> str:
@@ -257,6 +326,7 @@ def format_status(
             f"- 轮询间隔：{runtime.poll_interval_minutes} 分钟",
             f"- 检查调度上次尝试：{scheduler_last_attempt or '无'}",
             f"- 检查调度上次成功：{scheduler_last_success or '无'}",
+            f"- 最近成功检查：{last_success}",
             f"- 检查调度错误：{scheduler_error}",
             f"- 状态健康：{health}",
             f"- 状态 schema_version：{schema_version}",
@@ -270,15 +340,18 @@ def format_status(
             f"- 配置目标数：{configured_target_count}",
             f"- 群订阅数：{subscription_count}",
             f"- 本轮有效目标数：{effective_target_count}",
-            f"- GitHub 剩余/重置：{github_remaining}/{github_reset}",
+            f"- GitHub 剩余/重置：{github_remaining}/"
+            f"{github_reset if _timestamp(github_reset) else '未知'}",
             f"- GitHub 缓存：{github_cache_count}",
             f"- {image_card}",
-            f"- 待投递目标：{pending}",
-            f"- 窗口节流目标：{throttled}",
+            "\n当前队列",
+            f"- 待投递目标：{pending if pending is not None else '未知'}",
+            f"- 窗口节流目标：{throttled if throttled is not None else '未知'}",
             f"- 下次出站箱投递：{next_drain}",
-            f"- 永久失败目标：{exhausted}",
+            f"- 永久失败目标：{exhausted if exhausted is not None else '未知'}",
             "- 已压缩生产批次累计耗尽："
             f"{diagnostics.compacted_exhausted if diagnostics.available else '未知'}",
+            "\n上次检查报告（历史数据，不代表当前队列）",
             last_text,
         )
     )
