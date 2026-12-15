@@ -106,6 +106,26 @@ class SummaryDeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("github:demo/", heading)
             self.assertIn(f"{index:02}-", heading)
 
+    def test_mixed_change_kinds_keep_the_distinct_middle_of_each_repo(self):
+        events = []
+        for i in range(50):
+            kind = ChangeKind.UPDATED if i % 2 else ChangeKind.DISCOVERED
+            item = make_event(i, kind)
+            item.current.display_name = "共享名称" * 25
+            item.canonical_id = (
+                f"github:team{i // 2:02}/plugin-" + "a" * 40 + f"x{i:02}-" + "z" * 40
+            )
+            item.current.canonical_id = item.canonical_id
+            events.append(item)
+        text = render_summary(events, 1, 1)
+        self.assertLessEqual(len(text), MAX_MESSAGE_LENGTH)
+        headings = [line for line in text.splitlines() if line.startswith("- ")]
+        self.assertEqual(len(headings), 50)
+        for i, heading in enumerate(headings):
+            self.assertIn(f"github:team{i // 2:02}", heading)
+            self.assertIn(f"{i % 10}-", heading)
+            self.assertIn("实质更新" if i % 2 else "新增", heading)
+
     def test_max_text_batch_disambiguates_shared_titles_and_sanitizes_ids(self):
         events = [make_event(index) for index in range(50)]
         for index, event in enumerate(events):

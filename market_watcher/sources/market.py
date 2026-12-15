@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from ..detect import UPDATE_FIELDS
@@ -85,7 +85,9 @@ class MarketFetcher:
         if (
             result.complete
             and snapshot
-            and _bulk_field_loss(snapshot.observations, result.observations, payload)
+            and _reconcile_and_detect_loss(
+                snapshot.observations, result.observations, payload
+            )
         ):
             return _failure(
                 endpoint,
@@ -161,38 +163,62 @@ class MarketFetcher:
         )
 
 
-def _market_winners(rows) -> dict[str, SourceObservation]:
-    # Cloud empty values are authoritative, so merge selects the lowest slug
-    # for each canonical plugin, even when another alias has a non-empty field.
+def _market_winners(
+    rows: Iterable[SourceObservation], promotions: dict[str, str]
+) -> tuple[dict[str, SourceObservation], set[str]]:
+    # Cloud clears are authoritative on the lowest slug. Repository URLs
+    # are the exception: merge takes a non-empty URL from any matching alias.
     winners: dict[str, SourceObservation] = {}
+    repos: set[str] = set()
     for row in rows:
-        other = winners.get(row.canonical_id)
+        identity = promotions.get(row.canonical_id, row.canonical_id)
+        other = winners.get(identity)
         if other is None or row.source_record_id < other.source_record_id:
-            winners[row.canonical_id] = row
-    return winners
+            winners[identity] = row
+        if row.repo_url:
+            repos.add(identity)
+    return winners, repos
 
 
-def _bulk_field_loss(
+def _reconcile_and_detect_loss(
     previous: dict[str, SourceObservation],
     current: list[SourceObservation],
     payload: dict[str, Any],
 ) -> bool:
-    """Compare overlapping Cloud identities only; a missing row isn't a deletion."""
-    old_by_id = _market_winners(previous.values())
+    """Reconcile fresh rows with Cloud IDs before comparing matching plugins."""
+    promotions = {}
+    for item in current:
+        old = previous.get(item.source_record_id)
+        if old is None:
+            continue
+        if old.canonical_id.startswith("source:") and item.repo_url:
+            # Project the same fallback -> GitHub alias the service will record.
+            promotions[old.canonical_id] = item.canonical_id
+        elif old.canonical_id.startswith("github:") and not item.repo_url:
+            # A missing URL isn't a new plugin. Keep the identity, not the URL:
+            # the loss remains visible to this guard and merge retains its value.
+            item.canonical_id = old.canonical_id
+
+    old_by_id, old_repos = _market_winners(previous.values(), promotions)
+    winners, repos = _market_winners(current, {})
     matched = losses = 0
-    for identity, item in _market_winners(current).items():
+    for identity, item in winners.items():
         old = old_by_id.get(identity)
         if old is None:
-            # Losing a repo can itself change the canonical ID to a slug.
-            old = previous.get(item.source_record_id)
-            if old is None or item.repo_url:
-                continue
+            continue
         matched += 1
         missing_name = old.name != item.name and not sanitize_text(
             _first(payload[item.source_record_id], "name", "plugin_name"), 256
         )
-        if missing_name or any(
-            getattr(old, key) and not getattr(item, key) for key in UPDATE_FIELDS
+        missing_repo = identity in old_repos and identity not in repos
+        if (
+            missing_name
+            or missing_repo
+            or any(
+                getattr(old, key) and not getattr(item, key)
+                for key in UPDATE_FIELDS
+                if key != "repo_url"
+            )
         ):
             losses += 1
     # Allow isolated clears. Bound the absolute blast radius on large catalogs.

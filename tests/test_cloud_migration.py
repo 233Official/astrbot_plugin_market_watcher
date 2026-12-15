@@ -241,6 +241,86 @@ class CloudMigrationTests(unittest.IsolatedAsyncioTestCase):
         report = await self.check(self.service())
         self.assertEqual((report.status, report.updated), ("success", 1))
 
+    async def test_repo_promotion_cannot_hide_version_loss(self):
+        baseline = {key: {"name": key, "version": "1.0"} for key in ("first", "second")}
+        self.http.payload = baseline
+        await self.check(self.service())
+        original = self.store.load()
+        self.http.payload = {
+            key: {"name": key, "repo": f"https://github.com/demo/{key}"}
+            for key in baseline
+        }
+        failed = await self.check(self.service())
+        self.assertEqual(
+            (failed.status, failed.updated, failed.discovered), ("failed", 0, 0)
+        )
+        restored = self.store.load()
+        self.assertEqual(restored.plugins, original.plugins)
+        self.assertEqual(restored.id_aliases, {})
+        self.assertEqual(restored.sources["market"].error_code, "market_field_loss")
+        self.http.payload = baseline
+        recovered = await self.check(self.service())
+        self.assertEqual(
+            (recovered.status, recovered.updated, recovered.discovered),
+            ("success", 0, 0),
+        )
+        for key, row in baseline.items():
+            row["repo"] = f"https://github.com/demo/{key}"
+        promoted = await self.check(self.service())
+        self.assertEqual((promoted.updated, promoted.discovered), (2, 0))
+        self.assertEqual(
+            set(self.store.load().plugins), {"github:demo/first", "github:demo/second"}
+        )
+
+    async def test_same_repo_aliases_losing_urls_do_not_split_or_block_updates(self):
+        payload = fixture("market_cloud_a.json")
+        payload["other"] = deepcopy(payload["demo"])
+        self.http.payload = payload
+        await self.check(self.service())
+        original = self.store.load().plugins
+        repo = payload["demo"]["repo"]
+        for slug in ("demo", "other"):
+            del payload[slug]["repo"]
+        for version in ("2.0", "3.0"):
+            payload["second"]["version"] = version
+            report = await self.check(self.service())
+            self.assertEqual(
+                (report.status, report.updated, report.discovered), ("success", 1, 0)
+            )
+            plugins = self.store.load().plugins
+            self.assertEqual(plugins.keys(), original.keys())
+            self.assertEqual(
+                plugins["github:example/astrbot_plugin_second"].version, version
+            )
+            self.assertEqual(
+                plugins["github:example/astrbot_plugin_demo"].repo_url,
+                original["github:example/astrbot_plugin_demo"].repo_url,
+            )
+        for slug in ("demo", "other"):
+            payload[slug]["repo"] = repo
+        recovered = await self.check(self.service())
+        self.assertEqual((recovered.updated, recovered.discovered), (0, 0))
+
+    async def test_only_losing_repo_alias_and_actual_repo_switch_are_not_losses(self):
+        payload = fixture("market_cloud_a.json")
+        payload["other"] = deepcopy(payload["demo"])
+        self.http.payload = payload
+        await self.check(self.service())
+        del payload["demo"]["repo"]
+        del payload["second"]["version"]
+        report = await self.check(self.service())
+        self.assertEqual((report.updated, report.discovered), (1, 0))
+        payload["demo"] = {"name": "replacement", "repo": "https://github.com/demo/new"}
+        payload["second"] = {
+            "name": "second-new",
+            "repo": "https://github.com/demo/new2",
+        }
+        report = await self.check(self.service())
+        self.assertEqual((report.status, report.discovered), ("success", 2))
+        plugins = self.store.load().plugins
+        self.assertIn("github:demo/new", plugins)
+        self.assertIn("github:demo/new2", plugins)
+
     async def test_first_cloud_baseline_survives_primary_loss(self):
         for legacy in (False, True):
             with self.subTest(legacy=legacy):

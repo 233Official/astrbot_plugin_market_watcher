@@ -54,13 +54,15 @@ def render_summary(
     # 50 items, each event has room for its kind and a recognizable title.
     available = MAX_MESSAGE_LENGTH - len(header)
     share = available // len(events)
+    # Compare titles and identities at the same width across change kinds.
+    title_budget = share - len("\n\n- 【实质更新】")
     titles = []
     prefixes = []
     for event in events:
         record = event.current
         kind = "新增" if event.kind is ChangeKind.DISCOVERED else "实质更新"
         prefix = f"\n\n- 【{kind}】"
-        limit = min(80, share - len(prefix))
+        limit = min(80, title_budget)
         if limit < 1:
             raise ValueError("Too many events for one summary")
         titles.append(
@@ -70,10 +72,9 @@ def render_summary(
 
     counts = Counter(titles)
     for index, event in enumerate(events):
-        prefix = prefixes[index]
         title = titles[index]
         if counts[title] > 1:
-            limit = share - len(prefix)
+            limit = title_budget
             identity = _safe_text(event.canonical_id, limit, keep_tail=True)
             titles[index] = (
                 f"{title} ({identity})"
@@ -91,7 +92,7 @@ def render_summary(
         start = len(commonprefix(ids))
         for i, identity in zip(indexes, ids, strict=True):
             hint = _safe_text(identity[start : start + 16], 16)
-            limit = share - len(prefixes[i]) - len(hint) - 3
+            limit = title_budget - len(hint) - 3
             titles[i] = f"{_safe_text(identity, limit, keep_tail=True)} ({hint})"
     number_items = len(set(titles)) != len(titles)
     parts = [header]
