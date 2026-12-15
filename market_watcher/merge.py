@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import replace
+from typing import TypeVar
 
 from .models import (
     PluginRecord,
@@ -40,6 +41,27 @@ MERGED_FIELDS = (
     "archived",
     "repo_updated_at",
 )
+
+
+_Record = TypeVar("_Record", PluginRecord, SourceObservation)
+
+
+def previous_field_record(records: list[_Record], field_name: str) -> _Record | None:
+    """When old identities converge, preserve each best non-empty field."""
+    best = None
+    best_key = None
+    for record in records:
+        if _is_empty(getattr(record, field_name)):
+            continue
+        if isinstance(record, SourceObservation):
+            kind = record.source_kind
+        else:
+            source = record.field_sources.get(field_name)
+            kind = source.source_kind if source else None
+        key = (SOURCE_PRIORITY.get(kind, 99), record.canonical_id)
+        if best_key is None or key < best_key:
+            best, best_key = record, key
+    return best
 
 
 def merge_sources(

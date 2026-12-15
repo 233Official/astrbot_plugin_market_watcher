@@ -12,7 +12,7 @@ from typing import Any, Protocol
 from .ai import AiIntroService
 from .detect import detect_changes
 from .github import GitHubGateway, GitHubMetadataService
-from .merge import MERGED_FIELDS, SOURCE_PRIORITY, merge_sources
+from .merge import MERGED_FIELDS, SOURCE_PRIORITY, merge_sources, previous_field_record
 from .models import (
     ChangeEvent,
     DeliveryBatch,
@@ -718,19 +718,11 @@ def _resolve_previous_plugins(plugins, aliases):
             )
         )
         for field_name in MERGED_FIELDS:
-            candidates = []
-            for record in records:
-                value = getattr(record, field_name)
-                if value is None or value == "" or value == ():
-                    continue
-                source = record.field_sources.get(field_name)
-                priority = SOURCE_PRIORITY.get(source.source_kind, 99) if source else 99
-                candidates.append((priority, record.canonical_id, value, source))
-            if candidates:
-                _, _, value, source = min(candidates, key=lambda item: item[:2])
-                setattr(copied, field_name, value)
-                if source:
-                    copied.field_sources[field_name] = source
+            record = previous_field_record(records, field_name)
+            if record is not None:
+                setattr(copied, field_name, getattr(record, field_name))
+                if field_name in record.field_sources:
+                    copied.field_sources[field_name] = record.field_sources[field_name]
         copied.first_seen_at = min(
             (record.first_seen_at for record in records if record.first_seen_at),
             default=copied.first_seen_at,

@@ -272,6 +272,45 @@ class CloudMigrationTests(unittest.IsolatedAsyncioTestCase):
             set(self.store.load().plugins), {"github:demo/first", "github:demo/second"}
         )
 
+    async def test_promoting_lower_slug_preserves_existing_nonempty_versions(self):
+        baseline = {}
+        for i in (1, 2):
+            baseline[f"a{i}"] = {"name": f"plugin{i}"}
+            baseline[f"z{i}"] = {
+                "name": f"plugin{i}",
+                "repo": f"https://github.com/demo/plugin{i}",
+                "version": "1.0",
+            }
+        self.http.payload = baseline
+        await self.check(self.service())
+        original = self.store.load()
+        broken = deepcopy(baseline)
+        for i in (1, 2):
+            broken[f"a{i}"]["repo"] = broken[f"z{i}"]["repo"]
+            del broken[f"z{i}"]["version"]
+        self.http.payload = broken
+        failed = await self.check(self.service())
+        self.assertEqual(
+            (failed.status, failed.discovered, failed.updated), ("failed", 0, 0)
+        )
+        preserved = self.store.load()
+        self.assertEqual(preserved.sources["market"].error_code, "market_field_loss")
+        self.assertEqual(
+            preserved.sources["market"].snapshots, original.sources["market"].snapshots
+        )
+        self.assertEqual(preserved.plugins, original.plugins)
+        self.assertEqual(preserved.id_aliases, {})
+
+        self.http.payload = baseline
+        recovered = await self.check(self.service())
+        self.assertEqual(
+            (recovered.status, recovered.discovered, recovered.updated),
+            ("success", 0, 0),
+        )
+        self.assertEqual(self.store.load().plugins, original.plugins)
+        baseline["z1"]["version"] = "2.0"
+        self.assertEqual((await self.check(self.service())).updated, 1)
+
     async def test_same_repo_aliases_losing_urls_do_not_split_or_block_updates(self):
         payload = fixture("market_cloud_a.json")
         payload["other"] = deepcopy(payload["demo"])

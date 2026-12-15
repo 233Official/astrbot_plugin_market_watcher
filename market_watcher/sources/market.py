@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from typing import Any
 
 from ..detect import UPDATE_FIELDS
 from ..errors import classify_exception
 from ..http import HttpClient, HttpResponse
+from ..merge import previous_field_record
 from ..models import FetchResult, SourceKind, SourceObservation, SourceState
 from ..normalize import (
     bounded_excerpt,
@@ -164,14 +166,14 @@ class MarketFetcher:
 
 
 def _market_winners(
-    rows: Iterable[SourceObservation], promotions: dict[str, str]
+    rows: Iterable[SourceObservation],
 ) -> tuple[dict[str, SourceObservation], set[str]]:
     # Cloud clears are authoritative on the lowest slug. Repository URLs
     # are the exception: merge takes a non-empty URL from any matching alias.
     winners: dict[str, SourceObservation] = {}
     repos: set[str] = set()
     for row in rows:
-        identity = promotions.get(row.canonical_id, row.canonical_id)
+        identity = row.canonical_id
         other = winners.get(identity)
         if other is None or row.source_record_id < other.source_record_id:
             winners[identity] = row
@@ -199,8 +201,27 @@ def _reconcile_and_detect_loss(
             # the loss remains visible to this guard and merge retains its value.
             item.canonical_id = old.canonical_id
 
-    old_by_id, old_repos = _market_winners(previous.values(), promotions)
-    winners, repos = _market_winners(current, {})
+    # First resolve slugs within each *original* identity. Only then may an
+    # alias promotion combine old records, where empty fields cannot win.
+    old_by_id, old_repos = _market_winners(previous.values())
+    promoted: dict[str, list[SourceObservation]] = {}
+    for source, target in promotions.items():
+        promoted.setdefault(target, []).append(old_by_id.pop(source))
+    for target, records in promoted.items():
+        if target in old_by_id:
+            records.append(old_by_id[target])
+        if len(records) == 1:
+            old_by_id[target] = records[0]
+            continue
+        old_by_id[target] = replace(
+            records[0],
+            **{
+                key: getattr(winner, key)
+                for key in UPDATE_FIELDS
+                if (winner := previous_field_record(records, key)) is not None
+            },
+        )
+    winners, repos = _market_winners(current)
     matched = losses = 0
     for identity, item in winners.items():
         old = old_by_id.get(identity)
