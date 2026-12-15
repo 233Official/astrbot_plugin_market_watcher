@@ -345,7 +345,12 @@ class MarketWatcherPlugin(Star):
             else "stopped"
         )
         scheduler_success = scheduler.last_success_at if scheduler else None
-        last_success = latest_success(last, sources, enabled_sources)
+        # A pre-delivery checkpoint also contains this unfinished run's source times.
+        last_success = (
+            latest_success(last, sources, enabled_sources)
+            if last or not stored_report
+            else "暂无记录"
+        )
         renderer = getattr(self, "html_render", None)
         if not mode and state and runtime.enable_image_card and callable(renderer):
             request = build_status_request(

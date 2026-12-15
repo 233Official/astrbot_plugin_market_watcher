@@ -12,7 +12,9 @@ from unittest.mock import AsyncMock, patch
 from jinja2 import StrictUndefined
 from jinja2.sandbox import SandboxedEnvironment
 
-from market_watcher.models import RunReport, SourceState, WatcherState
+from market_watcher.models import RunReport, SourceKind, SourceState, WatcherState
+from market_watcher.state import StateWriteError
+from tests.test_cloud_migration import CatalogHttp, catalog
 from tests.test_status_observability import NOW, observable_state
 from tests.test_test_push import (
     DIAGNOSTIC_ORIGIN,
@@ -170,6 +172,76 @@ class StatusCardTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("暂无报告", await self.card())
         self.assertNotIn("已发送/待处理/永久失败目标", await self.details("text"))
 
+    async def test_delivery_checkpoint_is_not_history_even_if_final_save_fails(self):
+        await self.plugin._drain_scheduler.stop()
+        service = self.plugin._service
+        http = CatalogHttp()
+        service.fetchers[SourceKind.MARKET].http = http
+
+        async def check():
+            return await service.check(
+                enabled_sources={SourceKind.MARKET},
+                push_targets=[],
+                max_items_per_push=10,
+                include_star_count=False,
+            )
+
+        self.assertEqual((await check()).status, "success")
+        http.payload = catalog("2.0")
+        sending = asyncio.Event()
+        release = asyncio.Event()
+        save = self.store.save
+
+        async def deliver(target, message):
+            sending.set()
+            await release.wait()
+            return True, None
+
+        def fail_final_write(state):
+            if state.last_run.get("finished_at"):
+                raise StateWriteError("CANARY_PATH")
+            save(state)
+
+        async def assert_unfinished(pending):
+            checkpoint = self.store.load().last_run
+            self.assertEqual(checkpoint["status"], "success")
+            self.assertIsNone(checkpoint["finished_at"])
+            self.event.send.reset_mock()
+            self.plugin.html_render.reset_mock()
+            card = await self.card()
+            self.assertIn(f"当前队列（按目标计） 待投递 {pending}", card)
+            self.assertIn("最近成功检查 暂无记录", card)
+            self.assertIn("上次检查报告（历史） 暂无报告", card)
+            text = await self.details("text")
+            self.assertIn("暂无运行报告", text)
+            self.assertNotIn("状态：成功", text)
+            self.assertNotIn("已发送/待处理/永久失败目标", text)
+            return text
+
+        with (
+            patch.object(service.notifier, "send", side_effect=deliver),
+            patch.object(self.store, "save", side_effect=fail_final_write),
+        ):
+            task = asyncio.create_task(check())
+            try:
+                await asyncio.wait_for(sending.wait(), timeout=2)
+                await asyncio.wait_for(assert_unfinished(1), timeout=2)
+            finally:
+                release.set()
+                report = await task
+        self.assertEqual(report.status, "delivery_state_save_failed")
+        self.assertEqual(report.targets_sent, 1)
+        text = await assert_unfinished(0)
+        self.assertIn("状态：delivery_state_save_failed", text)
+        self.assertIn("错误类别：state_save_failed_after_delivery", text)
+        self.assertIn("本次投递目标数：未统计", text)
+
+    async def test_invalid_completion_time_does_not_publish_a_successful_report(self):
+        self.state.last_run["finished_at"] = "not-a-timestamp"
+        self.store.save(self.state)
+        self.assertIn("暂无报告", await self.card())
+        self.assertIn("暂无运行报告", await self.details("text"))
+
     async def test_scheduler_tick_without_a_successful_source_is_not_a_check(self):
         tick = "2026-07-20T14:05:00Z"
         self.plugin._scheduler.status.last_success_at = tick
@@ -305,6 +377,8 @@ class StatusCardTests(unittest.IsolatedAsyncioTestCase):
         self.event.send.assert_not_awaited()
 
     async def test_image_send_exception_or_false_returns_explicit_text(self):
+        # Keep the drain's initial success timestamp stable across the three queries.
+        await self.plugin._drain_scheduler.stop()
         expected = await self.details("text")
         self.event.send.side_effect = [RuntimeError("CANARY_SEND"), False]
         for _ in range(2):

@@ -156,6 +156,9 @@ def stored_status_report(data: dict[str, Any]) -> RunReport | None:
         return None
     if report.status not in ("success", "partial", "failed"):
         return None
+    # The pre-delivery checkpoint already has a status, but no completion time.
+    if _timestamp(report.finished_at) is None:
+        return None
     if type(data.get("targets_pending")) is not int:
         return None
     if not isinstance(report.phase_durations_ms, dict):
