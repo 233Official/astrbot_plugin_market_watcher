@@ -7,7 +7,7 @@ import re
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, create_autospec, patch
 
 from jinja2 import StrictUndefined
 from jinja2.sandbox import SandboxedEnvironment
@@ -31,6 +31,10 @@ IMAGE = base64.b64decode(
 COMMAND = "/marketwatch status text"
 
 
+async def _html_render(tmpl, data, return_url=True, options=None, umo=None):
+    """Bound Star.html_render signature inspected by the status adapter."""
+
+
 class StatusCardTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
@@ -49,7 +53,7 @@ class StatusCardTests(unittest.IsolatedAsyncioTestCase):
                 "llm_provider_id": "CANARY_PROVIDER",
             },
         )
-        self.plugin.html_render = AsyncMock(return_value=IMAGE)
+        self.plugin.html_render = create_autospec(_html_render, return_value=IMAGE)
         self.state = WatcherState(
             sources={"market": SourceState(complete=True, last_success_at=NOW)},
             subscriptions=["group:CANARY_SUBSCRIPTION"],
