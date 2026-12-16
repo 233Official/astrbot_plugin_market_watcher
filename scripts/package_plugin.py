@@ -32,6 +32,7 @@ from release_common import (
     FILE_MODE,
     FIXED_TIMESTAMP,
     MAX_ZIP_BYTES,
+    PACKAGE_DOC_FILES,
     ROOT,
     verify_main_import_contract,
 )
@@ -50,8 +51,6 @@ PACKAGE_ROOT_FILES = [
 ]
 
 PACKAGE_MODULE_DIRS = ["market_watcher"]
-
-PACKAGE_DOC_DIRS = ["docs"]
 
 EXCLUDED_FILE_PARTS = {
     ".git",
@@ -141,15 +140,7 @@ def iter_package_files() -> list[str]:
             if path.is_file()
         )
 
-    for doc_dir in PACKAGE_DOC_DIRS:
-        doc = ROOT / doc_dir
-        if not doc.is_dir():
-            continue
-        files.extend(
-            path.relative_to(ROOT).as_posix()
-            for path in sorted(doc.rglob("*.md"))
-            if path.is_file()
-        )
+    files.extend(PACKAGE_DOC_FILES)
 
     # Filter out excluded entries
     result: list[str] = []
